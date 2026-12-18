@@ -1499,25 +1499,26 @@ function dutyExplanationText(explanation, employeeId = null) {
   ].filter(Boolean).join('\n');
 }
 
-async function openDutyPreviewModal(startDate, endDate, pinnedAssignments = []) {
+async function openDutyPreviewModal(startDate, endDate, pinnedAssignments = [], alternativeIndex = 0) {
   let revision = null;
   try {
     const scheduleId = snapshot.activeDutyScheduleId;
     revision = openInterfaceLoading('Попередній перегляд графіка', `${formatDate(startDate)} — ${formatDate(endDate)}`);
-    const preview = await window.counter.previewDuties({ startDate, endDate, pinnedAssignments });
+    const preview = await window.counter.previewDuties({ startDate, endDate, pinnedAssignments, regenerate: true, alternativeIndex });
     if (revision !== interfaceDialogRevision || scheduleId !== snapshot.activeDutyScheduleId) return false;
     ui.dutyPreview = {
       scheduleId: snapshot.activeDutyScheduleId,
       startDate,
       endDate,
       pinnedAssignments,
+      alternativeIndex,
     };
     const shortageDetails = new Map((preview.shortageDetails || []).map((item) => [item.date, item]));
     openModal(`
       <header class="modal-head"><div><h2>Попередній перегляд графіка</h2><p>${h(formatDate(startDate))} — ${h(formatDate(endDate))}</p></div><button class="icon-button" type="button" data-close-modal>×</button></header>
       <div class="modal-body">
         <div class="preview-summary"><span>Різниця навантаження: <strong>${preview.fairness.spread}</strong></span><span>Повторених пар: <strong>${preview.fairness.repeatedPairCount}</strong></span><span>Дефіцитних днів: <strong>${preview.shortages.length}</strong></span></div>
-        <div class="confirm-box">Закріплення нижче існують лише в цьому перегляді. Оберіть працівників і натисніть «Перерахувати», потім застосуйте перевірений графік. Готові дні не змінюються.</div>
+        <div class="confirm-box">Закріплення нижче існують лише в цьому перегляді. Оберіть працівників і натисніть «Перерахувати», потім застосуйте перевірений графік. Ручні та реалізовані призначення зберігаються. Майбутні автоматичні призначення можуть змінитися.</div>
         <div class="preview-days">${preview.assignments.map((assignment) => {
           const existing = snapshot.duties.assignments[assignment.date];
           const fixedIds = existing?.source === 'generated_shortage'
@@ -2860,6 +2861,8 @@ modalRoot.addEventListener('click', async (event) => {
         startDate: draft.startDate,
         endDate: draft.endDate,
         pinnedAssignments: draft.pinnedAssignments,
+        regenerate: true,
+        alternativeIndex: draft.alternativeIndex,
       }),
       null,
     );
@@ -2884,7 +2887,7 @@ modalRoot.addEventListener('click', async (event) => {
     }
     const pinnedAssignments = [...byDate].map(([date, employeeIds]) => ({ date, employeeIds }));
     const scrollTop = modalRoot.querySelector('.modal')?.scrollTop || 0;
-    if (await openDutyPreviewModal(draft.startDate, draft.endDate, pinnedAssignments)) {
+    if (await openDutyPreviewModal(draft.startDate, draft.endDate, pinnedAssignments, (draft.alternativeIndex || 0) + 1)) {
       modalRoot.querySelector('.modal').scrollTop = scrollTop;
     }
     return;
