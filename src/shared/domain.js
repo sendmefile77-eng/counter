@@ -2133,8 +2133,8 @@ function dutyAvailabilityWeights(state, dates, employeeIds) {
 }
 
 function dutyBalanceMetrics(counts, employeeIds, availability = {}) {
-  const maxDays = Math.max(1, ...employeeIds.map(id => availability[id] || 1));
-  const values = employeeIds.map(id => (counts[id] || 0) * maxDays / (availability[id] || maxDays));
+  // Availability limits eligibility, not a person's entitlement to a fair turn.
+  const values = employeeIds.map(id => counts[id] || 0);
   if (values.length === 0) return { spread: 0, squares: 0 };
   return {
     spread: Math.max(...values) - Math.min(...values),
@@ -2949,6 +2949,7 @@ function improveDutyPlan(state, basis, plan) {
       for (let i = 0; i < basis.dates.length; i++) {
         const first = basis.dates[i];
         for (const second of basis.dates.slice(i + 1)) {
+          if (basis.approvedSingles.includes(first) || basis.approvedSingles.includes(second)) continue;
           const left = selected.get(first) || [], right = selected.get(second) || [];
           for (const a of left.filter(id => !basis.fixed[first].includes(id) && !right.includes(id))) {
             for (const b of right.filter(id => !basis.fixed[second].includes(id) && !left.includes(id))) {
