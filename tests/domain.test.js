@@ -1808,3 +1808,18 @@ test('аналітика справедливості показує наван�
   assert.equal(fairness.pairs[0].count, 2);
   assert.equal(fairness.repeatedPairCount, 1);
 });
+
+
+test('повторний розрахунок майбутнього графіка зберігає ручні призначення', () => {
+  const { state, people, now } = flexibleDutyState(8);
+  const filter = { startDate: '2026-08-24', endDate: '2026-08-30' };
+  setDutyAssignment(state, { date: filter.startDate, employeeIds: [people[0].id, people[1].id] }, now);
+  generateDutySchedule(state, filter, now);
+  const options = { ...filter, regenerate: true, alternativeIndex: 1 };
+  const preview = previewDutySchedule(state, options, now);
+  generateDutySchedule(state, options, now);
+  assert.deepEqual(state.duties.assignments[filter.startDate].employeeIds, [people[0].id, people[1].id]);
+  for (const day of preview.assignments) {
+    assert.deepEqual(state.duties.assignments[day.date]?.employeeIds || [], day.employeeIds);
+  }
+});
