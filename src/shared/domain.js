@@ -2215,7 +2215,12 @@ function exactDutyBlockPlan(
     date,
     dutyQueue,
     employeesById,
-  ));
+  ).map((option) => ({
+    ...option,
+    pairKeys: option.fixed ? [] : dutyPairKeys(option.employeeIds),
+    sigPart: option.employeeIds.join(','),
+  })));
+  const dateToIndex = new Map(dates.map((date, idx) => [date, idx]));
   const weekendDate = dates.find((date) => {
     const weekday = dayOfWeek(date);
     return weekday === 6 || weekday === 0;
@@ -2230,14 +2235,104 @@ function exactDutyBlockPlan(
     }
   }
 
+  // Track true per-calendar-week counts (including duties outside the block)
+  // so maximumDutiesPerWeek works accurately on multi-week and mid-week ranges.
+  const weekStartByIndex = dates.map((date) => dutyWeekStart(date));
+  const initialWeekCounts = {};
+  for (const weekStart of new Set(weekStartByIndex)) {
+    const counts = {};
+    for (let offset = 0; offset < 7; offset += 1) {
+      const day = addDays(weekStart, offset);
+      const ids = dateToIndex.has(day)
+        ? dutyFixedEmployeeIds(state.duties.assignments[day])
+        : (state.duties.assignments[day]?.employeeIds || []);
+      for (const id of ids) counts[id] = (counts[id] || 0) + 1;
+    }
+    initialWeekCounts[weekStart] = counts;
+  }
+
+  // Precompute all date lookups once per day instead of inside the inner beam loop.
+  const dayMeta = dates.map((date, dateIndex) => {
+    const weekday = dayOfWeek(date);
+    const exception = state.duties.dayExceptions?.[date] || {};
+    const prevDate = addDays(date, -1);
+    const prevIdx = dateToIndex.has(prevDate) ? dateToIndex.get(prevDate) : -1;
+    const prevOutside = prevIdx < 0 ? (state.duties.assignments[prevDate]?.employeeIds || []) : null;
+
+    const restPrev = [];
+    const restNext = [];
+    if (rules.minimumRestDays > 0) {
+      for (let offset = 1; offset <= rules.minimumRestDays; offset += 1) {
+        const previous = addDays(date, -offset);
+        const pIdx = dateToIndex.has(previous) ? dateToIndex.get(previous) : -1;
+        restPrev.push({
+          idx: pIdx,
+          outside: pIdx < 0 ? (state.duties.assignments[previous]?.employeeIds || []) : null,
+        });
+        if (rules.minimumRestMode === 'require') {
+          const next = addDays(date, offset);
+          if (!state.duties.dayExceptions?.[next]?.allowRestGap) {
+            const nIdx = dateToIndex.has(next) ? dateToIndex.get(next) : -1;
+            const nOutside = nIdx < 0 ? dutyFixedEmployeeIds(state.duties.assignments[next]) : null;
+            if (nIdx >= 0 || nOutside.length) restNext.push({ idx: nIdx, outside: nOutside });
+          }
+        }
+      }
+    }
+
+    const weekendChecks = [];
+    if (rules.preventConsecutiveWeekends && (weekday === 6 || weekday === 0)) {
+      const saturday = weekday === 6 ? date : addDays(date, -1);
+      const exceptions = state.duties.dayExceptions || {};
+      for (let week = 1; week <= rules.weekendRestWeeks; week += 1) {
+        for (const offset of [0, 1]) {
+          const previous = addDays(saturday, -7 * week + offset);
+          if (!exception.allowConsecutiveWeekend) {
+            const pIdx = dateToIndex.has(previous) ? dateToIndex.get(previous) : -1;
+            const pOutside = pIdx < 0
+              ? (previous < dates[0] ? state.duties.assignments[previous]?.employeeIds || [] : dutyFixedEmployeeIds(state.duties.assignments[previous]))
+              : null;
+            if (pIdx >= 0 || pOutside.length) weekendChecks.push({ idx: pIdx, outside: pOutside });
+          }
+          const next = addDays(saturday, 7 * week + offset);
+          if (!exceptions[next]?.allowConsecutiveWeekend) {
+            const nIdx = dateToIndex.has(next) ? dateToIndex.get(next) : -1;
+            const nOutside = nIdx < 0
+              ? (next < dates[0] ? state.duties.assignments[next]?.employeeIds || [] : dutyFixedEmployeeIds(state.duties.assignments[next]))
+              : null;
+            if (nIdx >= 0 || nOutside.length) weekendChecks.push({ idx: nIdx, outside: nOutside });
+          }
+        }
+      }
+    }
+
+    return {
+      date,
+      weekday,
+      weekStart: weekStartByIndex[dateIndex],
+      exception,
+      prevIdx,
+      prevOutside,
+      restPrev,
+      restNext,
+      weekendChecks,
+      isWeekdayWithReserve: Boolean(weekendDate && weekday !== 6 && weekday !== 0),
+    };
+  });
+
+  const balanceLen = balanceEmployeeIds.length;
+  const compensationEntries = rules.compensateNextWeek ? [...compensationTargets] : [];
+  const checkWeeklyLimit = rules.maximumDutiesPerWeek > 0;
+
   // Larger teams have many more combinations. Bound memory without changing
   // the established search width for the original one/two-person schedules.
   const largestOptionCount = Math.max(...optionsByDate.map((options) => options.length));
   const beamWidth = largestOptionCount > 200
     ? Math.max(1, Math.min(1200, Math.floor(100000 / largestOptionCount))) : 1200;
   let beam = [{
-    selectedOptions: new Map(),
+    selectedList: [],
     counts: { ...rangeCounts },
+    weekCounts: initialWeekCounts,
     pairCounts: new Map(pairCounts),
     queue: [...dutyQueue],
     missingSlots: 0,
@@ -2253,82 +2348,156 @@ function exactDutyBlockPlan(
     signature: '',
   }];
 
-  dates.forEach((date, dateIndex) => {
+  for (let dateIndex = 0; dateIndex < dates.length; dateIndex += 1) {
+    const meta = dayMeta[dateIndex];
+    const options = optionsByDate[dateIndex];
     const expanded = [];
-    const weekday = dayOfWeek(date);
-    for (const partial of beam) {
-      const previousDayIds = new Set(
-        partial.selectedOptions.get(addDays(date, -1))?.employeeIds
-          || state.duties.assignments[addDays(date, -1)]?.employeeIds
-          || [],
-      );
-      for (const option of optionsByDate[dateIndex]) {
-        const exception = state.duties.dayExceptions?.[date] || {};
-        if (rules.preventConsecutiveDays && !exception.allowConsecutiveDay
-          && option.addedIds.some((employeeId) => previousDayIds.has(employeeId))) continue;
-        if (option.addedIds.some((id) => dutyWeekendConflict(state, date, id, rules,
-          (day) => partial.selectedOptions.get(day)?.employeeIds
-            || (day < dates[0] ? state.duties.assignments[day]?.employeeIds || []
-              : dutyFixedEmployeeIds(state.duties.assignments[day]))))) continue;
-        if (rules.maximumDutiesPerWeek > 0 && !exception.allowWeeklyLimit
-          && option.addedIds.some((employeeId) => (
-            (partial.counts[employeeId] || 0) >= rules.maximumDutiesPerWeek
-          ))) continue;
-        if (rules.minimumRestMode === 'require'
-          && option.addedIds.some((id) => dutyRestConflict(state, date, id, rules, partial.selectedOptions))) continue;
+    const enforceConsecutive = rules.preventConsecutiveDays && !meta.exception.allowConsecutiveDay;
+    const enforceWeekly = checkWeeklyLimit && !meta.exception.allowWeeklyLimit;
+    const enforceRest = rules.minimumRestMode === 'require' && rules.minimumRestDays > 0;
+    const countCooldown = !meta.exception.allowRestGap && rules.minimumRestDays > 0;
+    const hasWeekendChecks = meta.weekendChecks.length > 0;
 
-        const nextCounts = { ...partial.counts };
+    for (let b = 0; b < beam.length; b += 1) {
+      const partial = beam[b];
+      const sel = partial.selectedList;
+      const prevIds = meta.prevIdx >= 0 ? sel[meta.prevIdx].employeeIds : meta.prevOutside;
+      const curWeekCounts = partial.weekCounts[meta.weekStart];
+
+      for (let o = 0; o < options.length; o += 1) {
+        const option = options[o];
+        const added = option.addedIds;
+        const addedLen = added.length;
+
+        if (addedLen > 0) {
+          let blocked = false;
+          if (enforceConsecutive && prevIds.length > 0) {
+            for (let i = 0; i < addedLen; i += 1) {
+              if (prevIds.includes(added[i])) { blocked = true; break; }
+            }
+            if (blocked) continue;
+          }
+          if (enforceWeekly) {
+            for (let i = 0; i < addedLen; i += 1) {
+              if ((curWeekCounts[added[i]] || 0) >= rules.maximumDutiesPerWeek) { blocked = true; break; }
+            }
+            if (blocked) continue;
+          }
+          if (hasWeekendChecks) {
+            for (let i = 0; i < addedLen && !blocked; i += 1) {
+              const id = added[i];
+              for (let c = 0; c < meta.weekendChecks.length; c += 1) {
+                const chk = meta.weekendChecks[c];
+                const ids = chk.idx >= 0 ? (sel[chk.idx]?.employeeIds || []) : chk.outside;
+                if (ids.includes(id)) { blocked = true; break; }
+              }
+            }
+            if (blocked) continue;
+          }
+          if (enforceRest) {
+            for (let i = 0; i < addedLen && !blocked; i += 1) {
+              const id = added[i];
+              if (!meta.exception.allowRestGap) {
+                for (let r = 0; r < meta.restPrev.length; r += 1) {
+                  const chk = meta.restPrev[r];
+                  const ids = chk.idx >= 0 ? (sel[chk.idx]?.employeeIds || []) : chk.outside;
+                  if (ids.includes(id)) { blocked = true; break; }
+                }
+              }
+              for (let r = 0; !blocked && r < meta.restNext.length; r += 1) {
+                const chk = meta.restNext[r];
+                const ids = chk.idx >= 0 ? (sel[chk.idx]?.employeeIds || []) : chk.outside;
+                if (ids.includes(id)) { blocked = true; break; }
+              }
+            }
+            if (blocked) continue;
+          }
+        }
+
+        const nextCounts = addedLen > 0 ? { ...partial.counts } : partial.counts;
+        let nextWeekCounts = partial.weekCounts;
+        if (addedLen > 0 && checkWeeklyLimit) {
+          const updatedWeek = { ...curWeekCounts };
+          for (let i = 0; i < addedLen; i += 1) {
+            const id = added[i];
+            updatedWeek[id] = (updatedWeek[id] || 0) + 1;
+          }
+          nextWeekCounts = { ...partial.weekCounts, [meta.weekStart]: updatedWeek };
+        }
+
         let addedCooldownViolations = 0;
         let addedWeekendReservePenalty = 0;
         let addedQueueCost = 0;
-        for (const employeeId of option.addedIds) {
-          if (!exception.allowRestGap && rules.minimumRestDays > 0) {
-            for (let offset = 1; offset <= rules.minimumRestDays; offset += 1) {
-              const priorIds = new Set(
-                partial.selectedOptions.get(addDays(date, -offset))?.employeeIds
-                  || state.duties.assignments[addDays(date, -offset)]?.employeeIds
-                  || [],
-              );
-              if (priorIds.has(employeeId)) addedCooldownViolations += 1;
+        for (let i = 0; i < addedLen; i += 1) {
+          const employeeId = added[i];
+          if (countCooldown) {
+            for (let r = 0; r < meta.restPrev.length; r += 1) {
+              const chk = meta.restPrev[r];
+              const priorIds = chk.idx >= 0 ? (sel[chk.idx]?.employeeIds || []) : chk.outside;
+              if (priorIds.includes(employeeId)) addedCooldownViolations += 1;
             }
           }
-          if (weekendDate && weekday !== 6 && weekday !== 0
-            && !previousWeekendIds.has(employeeId)) {
+          if (meta.isWeekdayWithReserve && !previousWeekendIds.has(employeeId)) {
             addedWeekendReservePenalty += 1;
           }
           nextCounts[employeeId] = (nextCounts[employeeId] || 0) + 1;
           const queueIndex = partial.queue.indexOf(employeeId);
           addedQueueCost += queueIndex < 0 ? partial.queue.length : queueIndex;
         }
-        const nextPairCounts = new Map(partial.pairCounts);
+
+        let nextPairCounts = partial.pairCounts;
         let addedPairPenalty = 0;
-        if (!option.fixed) {
-          for (const pairKey of dutyPairKeys(option.employeeIds)) {
+        if (option.pairKeys.length > 0) {
+          nextPairCounts = new Map(partial.pairCounts);
+          for (let i = 0; i < option.pairKeys.length; i += 1) {
+            const pairKey = option.pairKeys[i];
             const repeats = nextPairCounts.get(pairKey) || 0;
-            addedPairPenalty += rules.avoidRepeatedPairs ? repeats : 0;
+            if (rules.avoidRepeatedPairs) addedPairPenalty += repeats;
             nextPairCounts.set(pairKey, repeats + 1);
           }
         }
-        const nextQueue = [...partial.queue];
-        moveDutyQueueToEnd(nextQueue, option.employeeIds);
-        const nextSelectedOptions = new Map(partial.selectedOptions);
-        nextSelectedOptions.set(date, option);
+
+        let nextQueue = partial.queue;
+        if (option.employeeIds.length > 0) {
+          nextQueue = [...partial.queue];
+          moveDutyQueueToEnd(nextQueue, option.employeeIds);
+        }
+
         const missingSlots = partial.missingSlots + (option.missing || 0);
         const cooldownViolations = partial.cooldownViolations + addedCooldownViolations;
         const weekendReservePenalty = partial.weekendReservePenalty + addedWeekendReservePenalty;
         const repeatedPairPenalty = partial.repeatedPairPenalty + addedPairPenalty;
         const queueCost = partial.queueCost + addedQueueCost;
-        const balance = dutyBalanceMetrics(nextCounts, balanceEmployeeIds, availability);
-        const compensationDeficit = rules.compensateNextWeek
-          ? dutyCompensationDeficit(nextCounts, compensationTargets)
-          : 0;
+
+        let spread = 0;
+        let squares = 0;
+        if (balanceLen > 0) {
+          let minVal = Infinity;
+          let maxVal = -Infinity;
+          for (let i = 0; i < balanceLen; i += 1) {
+            const v = nextCounts[balanceEmployeeIds[i]] || 0;
+            if (v < minVal) minVal = v;
+            if (v > maxVal) maxVal = v;
+            squares += v * v;
+          }
+          spread = maxVal - minVal;
+        }
+
+        let compensationDeficit = 0;
+        for (let i = 0; i < compensationEntries.length; i += 1) {
+          const [employeeId, target] = compensationEntries[i];
+          const diff = target - (nextCounts[employeeId] || 0);
+          if (diff > 0) compensationDeficit += diff;
+        }
+
         const score = [missingSlots, ...dutyPreferenceScore(rules, {
-          spread: balance.spread, compensationDeficit, cooldownViolations,
-          weekendReservePenalty, repeatedPairPenalty, squares: balance.squares, queueCost,
+          spread, compensationDeficit, cooldownViolations,
+          weekendReservePenalty, repeatedPairPenalty, squares, queueCost,
         })];
         expanded.push({
-          selectedOptions: nextSelectedOptions,
+          selectedList: [...sel, option],
           counts: nextCounts,
+          weekCounts: nextWeekCounts,
           pairCounts: nextPairCounts,
           queue: nextQueue,
           missingSlots,
@@ -2337,16 +2506,16 @@ function exactDutyBlockPlan(
           repeatedPairPenalty,
           queueCost,
           score,
-          signature: `${partial.signature}|${option.employeeIds.join(',')}`,
+          signature: `${partial.signature}|${option.sigPart}`,
         });
       }
     }
     expanded.sort((left, right) => (
       compareDutyScores(left.score, right.score)
-        || left.signature.localeCompare(right.signature)
+        || (left.signature < right.signature ? -1 : left.signature > right.signature ? 1 : 0)
     ));
     beam = expanded.slice(0, beamWidth);
-  });
+  }
 
   // Allow different queue tie-breaks, while preserving all higher-priority criteria.
   const equivalent = beam.filter(item => compareDutyScores(item.score.slice(0, -1), beam[0].score.slice(0, -1)) === 0);
@@ -2360,21 +2529,23 @@ function exactDutyBlockPlan(
     const visited = new Set();
     let inspected = 0;
     const selected = new Map();
-    const futureAvailability = dates.map((_, index) => {
-      const availability = new Map();
-      for (const options of optionsByDate.slice(index + 1)) {
+    const futureAvailability = dates.map((_, idx) => {
+      const avail = new Map();
+      for (const options of optionsByDate.slice(idx + 1)) {
         const availableIds = new Set(options.flatMap((option) => option.addedIds));
-        for (const id of availableIds) availability.set(id, (availability.get(id) || 0) + 1);
+        for (const id of availableIds) avail.set(id, (avail.get(id) || 0) + 1);
       }
-      return availability;
+      return avail;
     });
-    const search = (index, counts) => {
-      if (index === dates.length) return true;
+    const search = (idx, counts, weekCounts) => {
+      if (idx === dates.length) return true;
       if (++inspected > 200000) {
         searchLimited = true;
         return false;
       }
-      const date = dates[index];
+      const date = dates[idx];
+      const weekStart = weekStartByIndex[idx];
+      const curWeekCounts = weekCounts[weekStart];
       const previousIds = selected.get(addDays(date, -1))?.employeeIds
         || state.duties.assignments[addDays(date, -1)]?.employeeIds || [];
       const restHistory = rules.minimumRestMode === 'require'
@@ -2382,19 +2553,18 @@ function exactDutyBlockPlan(
           selected.get(addDays(date, -i - 2))?.employeeIds
           || state.duties.assignments[addDays(date, -i - 2)]?.employeeIds || []
         ).join(',')).join(';') : '';
-      const key = `${index}|${[...previousIds].sort().join(',')}|${restHistory}|${rules.maximumDutiesPerWeek
-        ? balanceEmployeeIds.map((id) => counts[id] || 0).join(',') : ''}`;
+      const key = `${idx}|${[...previousIds].sort().join(',')}|${restHistory}|${rules.maximumDutiesPerWeek
+        ? balanceEmployeeIds.map((id) => curWeekCounts[id] || 0).join(',') : ''}`;
       if (visited.has(key)) return false;
       const exception = state.duties.dayExceptions?.[date] || {};
-      const weekday = dayOfWeek(date);
-      const remainingAvailability = futureAvailability[index];
-      const options = optionsByDate[index].filter((option) => !option.missing)
+      const remainingAvailability = futureAvailability[idx];
+      const options = optionsByDate[idx].filter((option) => !option.missing)
         .sort((left, right) => (
           left.addedIds.reduce((sum, id) => sum + (remainingAvailability.get(id) || 0), 0)
           - right.addedIds.reduce((sum, id) => sum + (remainingAvailability.get(id) || 0), 0)
           || left.addedIds.reduce((sum, id) => sum + (counts[id] || 0), 0)
             - right.addedIds.reduce((sum, id) => sum + (counts[id] || 0), 0)
-          || left.employeeIds.join(',').localeCompare(right.employeeIds.join(','))
+          || (left.sigPart < right.sigPart ? -1 : left.sigPart > right.sigPart ? 1 : 0)
         ));
       for (const option of options) {
         if (rules.preventConsecutiveDays && !exception.allowConsecutiveDay
@@ -2404,19 +2574,24 @@ function exactDutyBlockPlan(
             || (day < dates[0] ? state.duties.assignments[day]?.employeeIds || []
               : dutyFixedEmployeeIds(state.duties.assignments[day]))))) continue;
         if (rules.maximumDutiesPerWeek > 0 && !exception.allowWeeklyLimit
-          && option.addedIds.some((id) => (counts[id] || 0) >= rules.maximumDutiesPerWeek)) continue;
+          && option.addedIds.some((id) => (curWeekCounts[id] || 0) >= rules.maximumDutiesPerWeek)) continue;
         if (rules.minimumRestMode === 'require'
           && option.addedIds.some((id) => dutyRestConflict(state, date, id, rules, selected))) continue;
         const nextCounts = { ...counts };
-        for (const id of option.addedIds) nextCounts[id] = (nextCounts[id] || 0) + 1;
+        const nextWeek = { ...curWeekCounts };
+        for (const id of option.addedIds) {
+          nextCounts[id] = (nextCounts[id] || 0) + 1;
+          nextWeek[id] = (nextWeek[id] || 0) + 1;
+        }
+        const nextWeekCounts = { ...weekCounts, [weekStart]: nextWeek };
         selected.set(date, option);
-        if (search(index + 1, nextCounts)) return true;
+        if (search(idx + 1, nextCounts, nextWeekCounts)) return true;
         selected.delete(date);
       }
       visited.add(key);
       return false;
     };
-    if (search(0, rangeCounts)) {
+    if (search(0, rangeCounts, initialWeekCounts)) {
       return {
         selectedByDate: new Map([...selected].map(([date, option]) => [date, [...option.employeeIds]])),
         addedByDate: new Map([...selected].map(([date, option]) => [date, [...option.addedIds]])),
@@ -2425,13 +2600,14 @@ function exactDutyBlockPlan(
       };
     }
   }
+  const selectedOptions = new Map(dates.map((date, idx) => [date, best.selectedList[idx]]));
   return {
     score: best.score,
     signature: best.signature,
-    selectedByDate: new Map([...best.selectedOptions].map(([date, option]) => [date, [...option.employeeIds]])),
-    addedByDate: new Map([...best.selectedOptions].map(([date, option]) => [date, [...option.addedIds]])),
+    selectedByDate: new Map([...selectedOptions].map(([date, option]) => [date, [...option.employeeIds]])),
+    addedByDate: new Map([...selectedOptions].map(([date, option]) => [date, [...option.addedIds]])),
     shortages: dates
-      .map((date) => ({ date, missing: best.selectedOptions.get(date)?.missing || 0 }))
+      .map((date) => ({ date, missing: selectedOptions.get(date)?.missing || 0 }))
       .filter((item) => item.missing > 0),
     searchLimited,
   };
@@ -2506,7 +2682,7 @@ function dutyScoreLabels(rules) {
   return ['Порожні місця', ...order.map((index) => common[index])];
 }
 
-function writeGeneratedDutyAssignment(state, date, employeeIds, now, shortage = false) {
+function writeGeneratedDutyAssignment(state, date, employeeIds, now, shortage = false, skipExplanation = false) {
   const existing = state.duties.assignments[date];
   const existingIds = [...new Set(existing?.employeeIds || [])];
   const manualIds = dutyFixedEmployeeIds(existing);
@@ -2528,7 +2704,7 @@ function writeGeneratedDutyAssignment(state, date, employeeIds, now, shortage = 
       ? 'generated_shortage'
       : manualIds.length ? 'generated_completion' : 'generated',
     manualEmployeeIds: manualIds,
-    explanation: explainDutyAssignment(state, date, employeeIds),
+    explanation: skipExplanation ? null : explainDutyAssignment(state, date, employeeIds),
     updatedAt: now.toISOString(),
   };
   return true;
@@ -2647,6 +2823,7 @@ function generateDutySchedule(state, { startDate, endDate, pinnedAssignments = [
         selected,
         now,
         selected.length < dutyRequiredCount(state, date),
+        true,
       );
       if (changed) { generated += 1; changedDates.add(date); }
       moveDutyQueueToEnd(dutyQueue, addedIds);
@@ -2703,12 +2880,12 @@ function generateDutySchedule(state, { startDate, endDate, pinnedAssignments = [
         availability,
       );
       shortages.push(...plan.shortages);
-      uncertainDates.push(...plan.shortages.map((item) => item.date));
+      if (plan.searchLimited) uncertainDates.push(...plan.shortages.map((item) => item.date));
       for (const date of blockDates) {
         const selected = plan.selectedByDate.get(date);
         const addedIds = plan.addedByDate.get(date);
         const shortage = selected.length < dutyRequiredCount(state, date);
-        const changed = writeGeneratedDutyAssignment(state, date, selected, now, shortage);
+        const changed = writeGeneratedDutyAssignment(state, date, selected, now, shortage, true);
         if (changed) {
           generated += 1;
           changedDates.add(date);
@@ -2741,11 +2918,15 @@ function generateDutySchedule(state, { startDate, endDate, pinnedAssignments = [
       state.duties.assignments[addDays(cursor, -1)]?.employeeIds || [],
     );
     const exception = state.duties.dayExceptions?.[cursor] || {};
+    const curWeekStart = dutyWeekStart(cursor);
     const weekCounts = rules.maximumDutiesPerWeek > 0
-      ? dutyCountsBetween(state, dutyWeekStart(cursor), addDays(dutyWeekStart(cursor), 6)) : {};
-    const saturday = dayOfWeek(cursor) === 6 ? cursor : addDays(cursor, -1);
-    const previousWeekendIds = new Set([addDays(saturday, -7), addDays(saturday, -6)]
-      .flatMap((date) => state.duties.assignments[date]?.employeeIds || []));
+      ? dutyCountsBetween(state, curWeekStart, addDays(curWeekStart, 6)) : {};
+    const upcomingSaturday = addDays(curWeekStart, 5);
+    const reserveForWeekend = rules.preventConsecutiveWeekends && upcomingSaturday <= endDate;
+    const previousWeekendIds = reserveForWeekend
+      ? new Set([addDays(upcomingSaturday, -7), addDays(upcomingSaturday, -6)]
+        .flatMap((date) => state.duties.assignments[date]?.employeeIds || []))
+      : null;
     const options = dutyAssignmentOptions(state, cursor, dutyQueue, employeesById)
       .filter((option) => (
         !rules.preventConsecutiveDays
@@ -2802,9 +2983,11 @@ function generateDutySchedule(state, { startDate, endDate, pinnedAssignments = [
         : 0;
       const repeatedPairPenalty = rules.avoidRepeatedPairs
         ? dutyPairKeys(option.employeeIds).reduce((sum, key) => sum + (pairCounts.get(key) || 0), 0) : 0;
+      const weekendReservePenalty = reserveForWeekend
+        ? option.addedIds.filter((id) => !previousWeekendIds.has(id)).length : 0;
       const score = [option.missing, nextDayMissing, ...dutyPreferenceScore(rules, {
         spread: balance.spread, compensationDeficit, cooldownViolations,
-        weekendReservePenalty: 0, repeatedPairPenalty, squares: balance.squares, queueCost,
+        weekendReservePenalty, repeatedPairPenalty, squares: balance.squares, queueCost,
       })];
       const signature = option.employeeIds.join(',');
       if (!best
@@ -2819,7 +3002,7 @@ function generateDutySchedule(state, { startDate, endDate, pinnedAssignments = [
     const missing = Math.max(0, dutyRequiredCount(state, cursor) - selected.length);
     if (missing > 0) shortages.push({ date: cursor, missing });
     if (missing > 0) uncertainDates.push(cursor);
-    const changed = writeGeneratedDutyAssignment(state, cursor, selected, now, missing > 0);
+    const changed = writeGeneratedDutyAssignment(state, cursor, selected, now, missing > 0, true);
     if (changed) {
       for (const employeeId of addedIds) {
         rangeCounts[employeeId] = (rangeCounts[employeeId] || 0) + 1;
