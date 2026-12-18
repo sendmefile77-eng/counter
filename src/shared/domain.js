@@ -2075,9 +2075,9 @@ function dutyPreferenceScore(rules, metrics) {
   const { spread, compensationDeficit, cooldownViolations, weekendReservePenalty,
     repeatedPairPenalty, squares, queueCost } = metrics;
   if (rules.planningPriority === 'rest') return [cooldownViolations, spread, compensationDeficit, weekendReservePenalty, repeatedPairPenalty, squares, queueCost];
-  if (rules.planningPriority === 'rotation') return [queueCost, spread, compensationDeficit, cooldownViolations, weekendReservePenalty, repeatedPairPenalty, squares];
+  if (rules.planningPriority === 'rotation') return [spread, compensationDeficit, cooldownViolations, repeatedPairPenalty, squares, queueCost, weekendReservePenalty];
   if (rules.planningPriority === 'pairs') return [repeatedPairPenalty, spread, compensationDeficit, cooldownViolations, weekendReservePenalty, squares, queueCost];
-  return [spread, compensationDeficit, cooldownViolations, weekendReservePenalty, repeatedPairPenalty, squares, queueCost];
+  return [spread, compensationDeficit, cooldownViolations, repeatedPairPenalty, squares, weekendReservePenalty, queueCost];
 }
 
 function dutyRestConflict(state, date, employeeId, rules, selectedOptions) {
@@ -2492,8 +2492,8 @@ function dutyScoreLabels(rules) {
   const common = ['Різниця навантаження', 'Невиконана компенсація', 'Скорочення бажаного відпочинку',
     'Резерв людей на вихідні', 'Повтори пар', 'Сума квадратів навантаження', 'Відхилення від черги'];
   const order = rules.planningPriority === 'rest' ? [2, 0, 1, 3, 4, 5, 6]
-    : rules.planningPriority === 'rotation' ? [6, 0, 1, 2, 3, 4, 5]
-      : rules.planningPriority === 'pairs' ? [4, 0, 1, 2, 3, 5, 6] : [0, 1, 2, 3, 4, 5, 6];
+    : rules.planningPriority === 'rotation' ? [0, 1, 2, 4, 5, 6, 3]
+      : rules.planningPriority === 'pairs' ? [4, 0, 1, 2, 3, 5, 6] : [0, 1, 2, 4, 5, 3, 6];
   return ['Порожні місця', ...order.map((index) => common[index])];
 }
 
@@ -2577,7 +2577,8 @@ function generateDutySchedule(state, { startDate, endDate, pinnedAssignments = [
       }
     }
     if (assignment.date >= pairHistoryStart && assignment.date <= endDate) {
-      for (const pairKey of dutyPairKeys(assignment.employeeIds || [])) {
+      const historyIds = assignment.date < startDate ? assignment.employeeIds || [] : dutyFixedEmployeeIds(assignment);
+      for (const pairKey of dutyPairKeys(historyIds)) {
         pairCounts.set(pairKey, (pairCounts.get(pairKey) || 0) + 1);
       }
     }
@@ -2685,6 +2686,7 @@ function generateDutySchedule(state, { startDate, endDate, pinnedAssignments = [
         balanceEmployeeIds,
         pairCounts,
         compensationTargets,
+        alternativeIndex,
       );
       shortages.push(...plan.shortages);
       uncertainDates.push(...plan.shortages.map((item) => item.date));
@@ -2928,8 +2930,34 @@ function improveDutyPlan(state, basis, plan) {
         }
       }
     }
+    if (!improvement) {
+      // Exchange two provisional assignments without moving fixed employees.
+      for (let i = 0; i < basis.dates.length; i++) {
+        const first = basis.dates[i];
+        for (const second of basis.dates.slice(i + 1)) {
+          const left = selected.get(first) || [], right = selected.get(second) || [];
+          for (const a of left.filter(id => !basis.fixed[first].includes(id) && !right.includes(id))) {
+            for (const b of right.filter(id => !basis.fixed[second].includes(id) && !left.includes(id))) {
+              const nextLeft = left.map(id => id === a ? b : id);
+              const nextRight = right.map(id => id === b ? a : id);
+              const alternative = new Map(selected);
+              alternative.set(first, nextLeft); alternative.set(second, nextRight);
+              const idsOn = day => alternative.get(day) || state.duties.assignments[day]?.employeeIds || [];
+              if (dutyCandidateConflicts(state, first, b, basis.rules, idsOn).length
+                || dutyCandidateConflicts(state, second, a, basis.rules, idsOn).length) continue;
+              const metrics = dutyDecisionMetrics(basis, alternative);
+              if (compareDutyScores(metrics.score, current.score) < 0
+                && (!improvement || compareDutyScores(metrics.score, improvement.metrics.score) < 0)) {
+                improvement = { date: first, nextIds: nextLeft, second, nextRight, metrics };
+              }
+            }
+          }
+        }
+      }
+    }
     if (!improvement) break;
     selected.set(improvement.date, improvement.nextIds);
+    if (improvement.second) selected.set(improvement.second, improvement.nextRight);
     current = improvement.metrics;
   }
   plan.score = current.score;
