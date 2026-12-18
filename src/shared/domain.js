@@ -2200,6 +2200,7 @@ function exactDutyBlockPlan(
   balanceEmployeeIds,
   pairCounts,
   compensationTargets,
+  alternativeIndex = 0,
 ) {
   const rules = normalizeDutyRules(state.duties.rules);
   const optionsByDate = dates.map((date) => dutyAssignmentOptions(
@@ -2340,7 +2341,8 @@ function exactDutyBlockPlan(
     beam = expanded.slice(0, beamWidth);
   });
 
-  const best = beam[0];
+  const equivalent = beam.filter(item => compareDutyScores(item.score, beam[0].score) === 0);
+  const best = equivalent[Math.abs(Math.trunc(Number(alternativeIndex) || 0)) % equivalent.length];
   let searchLimited = false;
   // The beam ranks partial weeks for fairness, but pruning can discard the
   // only combination that fills a later constrained day. Verify shortages
@@ -2523,7 +2525,7 @@ function writeGeneratedDutyAssignment(state, date, employeeIds, now, shortage = 
   return true;
 }
 
-function generateDutySchedule(state, { startDate, endDate, pinnedAssignments = [] }, now = new Date()) {
+function generateDutySchedule(state, { startDate, endDate, pinnedAssignments = [], regenerate = false, alternativeIndex = 0 }, now = new Date()) {
   assertDateKey(startDate);
   assertDateKey(endDate);
   if (startDate > endDate) throw new Error('Початкова дата не може бути пізнішою за кінцеву.');
@@ -2542,10 +2544,20 @@ function generateDutySchedule(state, { startDate, endDate, pinnedAssignments = [
     const sections = [], starts = [startDate, ...boundaries];
     for (let i = 0; i < starts.length; i++) {
       const from = starts[i], to = i + 1 < starts.length ? addDays(starts[i + 1], -1) : endDate;
-      sections.push(generateDutySchedule(state, { startDate: from, endDate: to, pinnedAssignments: pinnedAssignments.filter(pin => pin.date >= from && pin.date <= to) }, now));
+      sections.push(generateDutySchedule(state, { startDate: from, endDate: to, pinnedAssignments: pinnedAssignments.filter(pin => pin.date >= from && pin.date <= to), regenerate, alternativeIndex }, now));
     }
     return { startDate, endDate, generated: sections.reduce((n, r) => n + r.generated, 0),
       shortages: sections.flatMap(r => r.shortages), uncertainDates: sections.flatMap(r => r.uncertainDates), weekendConflicts: sections.flatMap(r => r.weekendConflicts) };
+  }
+  if (regenerate) {
+    for (const [date, assignment] of Object.entries(state.duties.assignments)) {
+      if (date < startDate || date > endDate || date < utcToDateKey(now)
+        || assignment.singleApproved || !['generated', 'generated_completion', 'generated_shortage'].includes(assignment.source)) continue;
+      const fixed = (assignment.employeeIds || []).filter(id =>
+        assignment.manualEmployeeIds?.includes(id) || assignment.realizedEmployeeIds?.includes(id));
+      if (!fixed.length) delete state.duties.assignments[date];
+      else state.duties.assignments[date] = { ...assignment, employeeIds: fixed, source: 'manual_quick', manualEmployeeIds: fixed };
+    }
   }
   applyDutyPins(state, pinnedAssignments, startDate, endDate, now);
 
@@ -2607,6 +2619,7 @@ function generateDutySchedule(state, { startDate, endDate, pinnedAssignments = [
       balanceEmployeeIds,
       pairCounts,
       compensationTargets,
+      alternativeIndex,
     );
     improveDutyPlan(state, basis, plan);
     shortages.push(...plan.shortages);
