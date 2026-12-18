@@ -94,7 +94,7 @@ async function readDocuments(files, temporaryDirectory) {
           const pdfjs = await import(pathToFileURL(pdfPath).href);
           const root = path.dirname(path.dirname(path.dirname(pdfPath)));
           const loading = pdfjs.getDocument({ data: new Uint8Array(buffer), isEvalSupported: false, useSystemFonts: true,
-            cMapUrl: path.join(root, 'cmaps') + path.sep, cMapPacked: true, standardFontDataUrl: path.join(root, 'standard_fonts') + path.sep });
+            cMapUrl: path.join(root, 'cmaps').replace(/\\/g, '/') + '/', cMapPacked: true, standardFontDataUrl: path.join(root, 'standard_fonts').replace(/\\/g, '/') + '/' });
           let document;
           try {
             document = await loading.promise;
