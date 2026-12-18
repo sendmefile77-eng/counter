@@ -5,7 +5,6 @@ contextBridge.exposeInMainWorld('counter', {
   setObjectResult: input => ipcRenderer.invoke('results:set', input),
   beginDutyPeriod: input => ipcRenderer.invoke('duties:begin-period', input),
   updateEmployeeProfile: (employeeId, profile) => ipcRenderer.invoke('employee:profile', { employeeId, profile }),
-  readDocuments: files => ipcRenderer.invoke('documents:read', files),
   matchDocumentNames: input => ipcRenderer.invoke('documents:match', input),
   parseDocuments: input => ipcRenderer.invoke('documents:parse', input),
   previewDocuments: input => ipcRenderer.invoke('documents:preview', input),
