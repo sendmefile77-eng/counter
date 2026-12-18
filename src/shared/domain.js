@@ -2342,7 +2342,8 @@ function exactDutyBlockPlan(
   });
 
   const equivalent = beam.filter(item => compareDutyScores(item.score, beam[0].score) === 0);
-  const best = equivalent[Math.abs(Math.trunc(Number(alternativeIndex) || 0)) % equivalent.length];
+  const index = Math.abs(Math.trunc(Number(alternativeIndex) || 0));
+  const best = equivalent[index % equivalent.length];
   let searchLimited = false;
   // The beam ranks partial weeks for fairness, but pruning can discard the
   // only combination that fills a later constrained day. Verify shortages
@@ -3093,7 +3094,13 @@ function calculateDutyFairness(state, { startDate, endDate }) {
   const pairs = [...pairCounts.entries()]
     .map(([key, count]) => ({ employeeIds: key.split('|'), count }))
     .sort((left, right) => right.count - left.count || left.employeeIds.join('|').localeCompare(right.employeeIds.join('|')));
-  const totals = rows.map((row) => row.total);
+  for (const row of rows) {
+    row.availableDays = 0;
+    for (let date = startDate; date <= endDate; date = addDays(date, 1)) {
+      if (!dutyRestriction(state, row.employeeId, date)) row.availableDays++;
+    }
+  }
+  const totals = rows.filter(row => row.availableDays > 0 || row.total > 0).map((row) => row.total);
   return {
     startDate,
     endDate,
