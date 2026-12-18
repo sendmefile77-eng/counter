@@ -70,10 +70,8 @@ const { activityXlsx } = require('./activity-xlsx');
 const activityPreviews = new Map();
 const employeeProfiles = require('../shared/employee-profiles');
 const documentImport = require('../shared/document-import');
-const { readDocumentFiles } = require('./document-job');
 const documentPreviews = new Map();
 const productivity = require('../shared/productivity');
-let readingDocuments = false;
 const runtimeOptions = require('./runtime-options');
 const os = require('node:os');
 const {createTrainingState} = require('../shared/training');
@@ -400,11 +398,6 @@ function registerIpc() {
   ipcMain.handle('results:set', (_event, input) => mutate('results:set', state => productivity.setObjects(state, input)));
   ipcMain.handle('duties:begin-period', (_event, input) => mutate('duties:begin-period', state => require('../shared/domain').beginDutyPeriod(state, input)));
   ipcMain.handle('employee:profile', (_event, { employeeId, profile }) => mutate('employee:profile', state => employeeProfiles.update(state, employeeId, profile)));
-  ipcMain.handle('documents:read', async (_event, files) => {
-    if (readingDocuments) throw Error('Читання документів ще триває.');
-    readingDocuments = true;
-    try { return await readDocumentFiles(files); } finally { readingDocuments = false; }
-  });
   ipcMain.handle('documents:match', (_event, { names, source, shortRule }) => {
     if (!Array.isArray(names) || names.length > 300) throw Error('Забагато імен.');
     return names.map(name => documentImport.candidates(store.state, String(name).slice(0, 160), String(source).slice(0, 160), shortRule));
