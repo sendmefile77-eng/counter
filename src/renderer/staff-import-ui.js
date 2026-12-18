@@ -1,4 +1,3 @@
-const documentFileInput = document.querySelector('#document-file-input');
 let documentUi = { blocks: [], rows: [], source: '', year: '', shortRule: '', rememberShortRule: false, errors: [], report: null, busy: false };
 const profileLabels = { fullName: 'Повне ПІБ', birthDate: 'Дата народження', department: 'Підрозділ / група', position: 'Посада', startDate: 'Початок роботи', aliases: 'Варіанти імені', note: 'Примітка' };
 function birthLabel(value) {
@@ -30,7 +29,7 @@ function birthdayPanel() {
   return `<section class="panel birthday-panel"><h2>Дні народження · найближчі 30 днів</h2><div class="birthday-list">${people.map(({ person, next, days, age }) => `<button class="birthday-item" data-employee-profile="${h(person.id)}"><strong>${h(person.name)}</strong><span>${days === 0 ? 'Сьогодні' : birthLabel(next)}${age == null ? '' : ` · ${age} р.${age % 5 === 0 ? ' · ювілей' : ''}`}</span></button>`).join('')}</div></section>`;
 }
 function staffImportPanel() {
-  return `<section class="panel staff-import-panel"><div><span class="page-eyebrow">Дані з документів</span><h2>Прочитати, уточнити, внести</h2><p>Word, Excel, PDF, фото й скриншоти. ПІБ, дати народження, підрозділи, посади й наявність. Спочатку перевірте текст і зіставлення.</p></div><div class="button-row"><button class="button primary" data-document-pick ${documentUi.busy ? 'disabled' : ''}>${documentUi.busy ? 'Читання…' : 'Завантажити документи'}</button><button class="button" data-document-paste>Вставити текст</button><button class="button" data-document-rules>Збережені правила</button></div><div class="document-drop" data-document-drop tabindex="0" role="button" aria-label="Вибрати або перетягнути документи">Перетягніть сюди до 10 файлів · DOCX, XLSX, PDF, PNG, JPG, WEBP, BMP, TXT, CSV, TSV</div>${LadExperience.steps('documents')}</section>${birthdayPanel()}`;
+  return `<section class="panel staff-import-panel"><div><span class="page-eyebrow">Дані з документів</span><h2>Прочитати, уточнити, внести</h2><p>Вставлення тексту або таблиці з буфера обміну. ПІБ, дати народження, підрозділи, посади й наявність. Спочатку перевірте текст і зіставлення.</p></div><div class="button-row"><button class="button" data-document-paste>Вставити текст</button><button class="button" data-document-rules>Збережені правила</button></div>${LadExperience.steps('documents')}</section>${birthdayPanel()}`;
 }
 function openEmployeeData(employeeId) {
   const person = employeeById(employeeId); if (!person) return;
@@ -38,27 +37,6 @@ function openEmployeeData(employeeId) {
   const field = (name, type = 'text', extra = '') => `<label class="field"><span>${profileLabels[name]}</span><input name="${name}" type="${type}" value="${h(name === 'birthDate' ? birthLabel(profile[name]) : profile[name] || '')}" ${extra}></label>`;
     openModal(`<form id="employee-data-form" data-employee-id="${h(employeeId)}"><header class="modal-head"><div><span class="page-eyebrow">Особова картка</span><h2>${h(person.name)}</h2><p>Коротке ім’я в таблицях зберігається. Дата початку роботи в картці не змінює історію обліку.</p></div><button type="button" class="icon-button" data-close-modal>×</button></header><div class="modal-body"><div class="form-grid">${field('fullName', 'text', 'maxlength="160"')}${field('birthDate', 'text', 'placeholder="12.03.1985 або 12.03" maxlength="10"')}${field('department', 'text', 'maxlength="120"')}${field('position', 'text', 'maxlength="120"')}${field('startDate', 'date')}<label class="field"><span>Варіанти імені · через крапку з комою</span><input name="aliases" maxlength="2000" value="${h((profile.aliases || []).join('; '))}"></label></div><label class="field"><span>Примітка</span><textarea name="note" maxlength="1000" rows="3">${h(profile.note || '')}</textarea></label><details><summary>Історія змін · ${(profile.history || []).length}</summary>${(profile.history || []).slice().reverse().map(item => `<article class="document-history"><strong>${h(new Date(item.at).toLocaleString('uk-UA'))}</strong><small>${h(item.source)}</small><p>${h(item.changes.split(', ').map(field => profileLabels[field] || field).join(', '))}</p></article>`).join('') || '<p class="muted">Змін ще немає.</p>'}</details></div><footer class="modal-foot"><button class="button" type="button" data-close-modal>Скасувати</button><button class="button primary" type="submit">Зберегти дані</button></footer></form>`, true);
 }
-function pickDocumentFiles() { if (!documentUi.busy) { documentFileInput.value = ''; documentFileInput.click(); } }
-async function readDocumentSelection(files) {
-  if (documentUi.busy || !files?.length) return;
-  if (files.length > 10 || files.some(file => file.size > 16 * 1024 * 1024) || files.reduce((sum, file) => sum + file.size, 0) > 32 * 1024 * 1024) { showToast('До 10 файлів, до 16 МБ на файл і до 32 МБ разом.', { error: true }); return; }
-  documentUi.busy = true;
-  LadExperience.stage('documents',0,'Читання документів та розпізнавання тексту…');
-  openModal('<header class="modal-head"><h2>Читання документів</h2><button class="icon-button" data-close-modal>×</button></header><div class="modal-body"><p role="status">Текст і таблиці читаються локально. Розпізнавання зображень може тривати кілька хвилин.</p></div>');
-  modalRoot.querySelector('.modal-body').insertAdjacentHTML('afterbegin',LadExperience.steps('documents'));
-  const revision = interfaceDialogRevision;
-  try {
-    const payload = []; for (const file of files) payload.push({ name: file.name, bytes: new Uint8Array(await file.arrayBuffer()) });
-    const parsed = await window.counter.readDocuments(payload);
-    if (revision !== interfaceDialogRevision || !modalRoot.childElementCount) { LadExperience.stage('documents',1,'Читання завершено. Діалог закрито без збереження; виберіть документи знову для перевірки.'); return; }
-    documentUi = { ...documentUi, ...parsed, source: files.length === 1 ? files[0].name.replace(/\.[^.]+$/, '') : 'Список працівників', rows: [], report: null, year: '', shortRule: '', rememberShortRule: false };
-    LadExperience.stage('documents',1,'Текст прочитано. Перевірте його та зіставте працівників.');
-    renderDocumentText();
-  } catch (error) { LadExperience.stage('documents',0,error.message||String(error),true); if (revision === interfaceDialogRevision) openModal(`<header class="modal-head"><h2>Документи не прочитано</h2><button class="icon-button" data-close-modal>×</button></header><div class="modal-body"><p>${h(error.message)}</p><button class="button" data-close-modal>Закрити</button></div>`); }
-  finally { documentUi.busy = false; if (ui.tab === 'employees') renderShell(); }
-}
-documentFileInput.addEventListener('change', () => { void readDocumentSelection([...documentFileInput.files]); });
-function shortRuleOptions(value) { return [['', 'Уточню вручну'], ['patronymic', 'Буква після імені — від по батькові'], ['surname', 'Буква після імені — від прізвища']].map(([key, label]) => `<option value="${key}" ${key === value ? 'selected' : ''}>${label}</option>`).join(''); }
 function renderDocumentText() {
   const blocks = documentUi.blocks.length ? documentUi.blocks : [{ name: 'Вставлений текст', text: '', ocr: false }];
   documentUi.blocks = blocks;
@@ -142,6 +120,3 @@ async function handleStaffImportSubmit(event) {
   }
   return false;
 }
-document.addEventListener('dragover', event => { if (event.target.closest('[data-document-drop]')) { event.preventDefault(); event.dataTransfer.dropEffect = 'copy'; } });
-document.addEventListener('drop', event => { if (event.target.closest('[data-document-drop]')) { event.preventDefault(); void readDocumentSelection([...event.dataTransfer.files]); } });
-document.addEventListener('keydown', event => { if (event.target.matches('[data-document-drop]') && ['Enter', ' '].includes(event.key)) { event.preventDefault(); pickDocumentFiles(); } });
