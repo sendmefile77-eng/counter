@@ -181,8 +181,8 @@ const LadExperience = (() => {
   document.addEventListener('keydown',e=>{if(e.target.matches('[data-activity-drop]')&&['Enter',' '].includes(e.key)){e.preventDefault();pickActivityFiles();}});
   document.addEventListener('pointerdown',e=>{if(pinned&&!tip?.contains(e.target)&&!tipOwner?.contains(e.target))clearTip();});
   document.addEventListener('input',e=>{if(e.target.matches('.motion-stepper input'))stepperState(e.target);});
-  document.addEventListener('dragover',e=>{const zone=e.target.closest('[data-activity-drop],[data-document-drop]');if(zone){e.preventDefault();zone.dataset.dragging='true';}});
-  document.addEventListener('dragleave',e=>{const zone=e.target.closest('[data-activity-drop],[data-document-drop]');if(zone&&!zone.contains(e.relatedTarget))delete zone.dataset.dragging;});
+  document.addEventListener('dragover',e=>{const zone=e.target.closest('[data-activity-drop]');if(zone){e.preventDefault();zone.dataset.dragging='true';}});
+  document.addEventListener('dragleave',e=>{const zone=e.target.closest('[data-activity-drop]');if(zone&&!zone.contains(e.relatedTarget))delete zone.dataset.dragging;});
   document.addEventListener('drop',()=>{document.querySelectorAll('[data-dragging]').forEach(z=>delete z.dataset.dragging);});
   new MutationObserver(syncToasts).observe(document.getElementById('toast-root'),{childList:true});
   document.getElementById('toast-root').addEventListener('click',e=>{if(e.target.closest('[data-toast-stack]')){toastRoot.dataset.expanded=String(toastRoot.dataset.expanded!=='true');syncToasts();}});
