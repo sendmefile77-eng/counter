@@ -1849,3 +1849,101 @@ test('виняток для закріпленої зміни дозволяє �
   setDutyDayException(state, '2026-08-31', { allowRestGap: true }, now);
   assert.equal(previewDutySchedule(state, period, now).shortages.length, 0);
 });
+
+test('довгий графік переставляє автоматичні зміни без прогалин перед другим уікендом', () => {
+  for (const [size, startDate] of [[8, '2026-08-24'], [8, '2026-08-29'], [9, '2026-08-24']]) {
+    const { state, now } = flexibleDutyState(size);
+    updateDutyScheduleRules(state, state.activeDutyScheduleId, {
+      minimumRestMode: 'require', minimumRestDays: 2, preventConsecutiveWeekends: true,
+    }, now);
+    const period = { startDate, endDate: addDays(startDate, 13) };
+    const preview = previewDutySchedule(state, period, now);
+    assert.deepEqual(preview.shortages, [], size + ' / ' + startDate);
+    assert.deepEqual(preview.uncertainDates, []);
+    assert.deepEqual(generateDutySchedule(state, period, now).shortages, []);
+    const last = new Map(), weekend = new Map();
+    for (const {date, employeeIds} of preview.assignments) {
+      assert.deepEqual(state.duties.assignments[date].employeeIds, employeeIds);
+      assert.equal(new Set(employeeIds).size, 2);
+      const weekday = new Date(date).getUTCDay();
+      for (const id of employeeIds) {
+        if (last.has(id)) assert.ok(addDays(last.get(id), 3) <= date);
+        last.set(id, date);
+        if (weekday === 6 || weekday === 0) {
+          const saturday = weekday === 6 ? date : addDays(date, -1);
+          assert.notEqual(weekend.get(id), addDays(saturday, -7));
+          weekend.set(id, saturday);
+        }
+      }
+    }
+    assert.equal(generateDutySchedule(state, period, now).generated, 0);
+  }
+});
+
+test('неділя враховує закріплену суботу наступного уікенду в тому самому запиті', () => {
+  const { state, people, now } = flexibleDutyState(1);
+  updateDutyScheduleRules(state, state.activeDutyScheduleId, {
+    weekdayDutyCount: 0, weekendDutyCount: 1, minimumRestDays: 0,
+    preventConsecutiveWeekends: true, weekendRestWeeks: 1,
+  }, now);
+  const period = { startDate: '2026-08-30', endDate: '2026-09-05',
+    pinnedAssignments: [{ date: '2026-09-05', employeeIds: [people[0].id] }] };
+  const preview = previewDutySchedule(state, period, now);
+  assert.deepEqual(preview.shortages, [{ date: period.startDate, missing: 1 }]);
+  assert.deepEqual(preview.assignments.at(-1).employeeIds, [people[0].id]);
+  setDutyDayException(state, period.endDate, { allowConsecutiveWeekend: true }, now);
+  assert.deepEqual(previewDutySchedule(state, period, now).shortages, []);
+});
+
+test('місячний графік з блокуваннями, закріпленнями і лімітом зберігає повні зміни на межі року', () => {
+  const { state, people, now } = flexibleDutyState(10);
+  updateDutyScheduleRules(state, state.activeDutyScheduleId, {
+    minimumRestDays: 2, minimumRestMode: 'require', maximumDutiesPerWeek: 2,
+    preventConsecutiveWeekends: true, shortageBehavior: 'require_full_day',
+  }, now);
+  const startDate = '2026-12-18', endDate = addDays(startDate, 30);
+  const pinnedAssignments = [], blocked = new Set();
+  // A five-pair cycle is a witness that every shift can be filled. Only block
+  // people outside that cycle, using a fixed seed to reproduce this case.
+  let seed = 3;
+  const random = () => ((seed = (Math.imul(1664525, seed) + 1013904223) >>> 0) / 4294967296);
+  for (let i = 0; i < 31; i++) {
+    const date = addDays(startDate, i);
+    const pair = people.slice(2 * (i % 5), 2 * (i % 5) + 2).map(person => person.id);
+    if (random() < 0.17) pinnedAssignments.push({ date, employeeIds: pair.slice(0, random() < 0.5 ? 1 : 2) });
+    for (const {id} of people) {
+      if (pair.includes(id) || random() >= 0.35) continue;
+      blocked.add(date + id);
+      setDutyRestriction(state, { date, employeeId: id, type: 'planning_block' }, now);
+    }
+  }
+  const result = previewDutySchedule(state, { startDate, endDate, pinnedAssignments }, now);
+  assert.deepEqual(result.shortages, []);
+  const counts = new Map(), last = new Map();
+  for (const {date, employeeIds} of result.assignments) {
+    assert.equal(new Set(employeeIds).size, 2);
+    const pin = pinnedAssignments.find(entry => entry.date === date);
+    for (const id of pin?.employeeIds || []) assert.ok(employeeIds.includes(id));
+    const monday = addDays(date, 1 - (new Date(date).getUTCDay() || 7));
+    for (const id of employeeIds) {
+      assert.ok(!blocked.has(date + id));
+      if (last.has(id)) assert.ok(addDays(last.get(id), 3) <= date);
+      last.set(id, date);
+      counts.set(monday + id, (counts.get(monday + id) || 0) + 1);
+      assert.ok(counts.get(monday + id) <= 2);
+    }
+  }
+});
+
+test('при неминучій нестачі три людини закривають 13 з 15 змін з лімітом дві на тиждень', () => {
+  const { state, now } = flexibleDutyState(3);
+  updateDutyScheduleRules(state, state.activeDutyScheduleId, {
+    weekdayDutyCount: 1, weekendDutyCount: 1, minimumRestMode: 'require',
+    minimumRestDays: 2, maximumDutiesPerWeek: 2, preventConsecutiveWeekends: true,
+  }, now);
+  const period = { startDate: '2026-08-24', endDate: '2026-09-07' };
+  const result = previewDutySchedule(state, period, now);
+  assert.equal(result.assignments.filter(day => day.employeeIds.length === 1).length, 13);
+  assert.deepEqual(result.shortages, result.assignments.filter(day => !day.employeeIds.length)
+    .map(day => ({ date: day.date, missing: 1 })));
+});

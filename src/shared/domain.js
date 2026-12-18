@@ -2109,22 +2109,26 @@ function dutyPairKeys(employeeIds) {
   return keys;
 }
 
-function dutyWeekendConflict(state, date, employeeId, rules, idsOnDate) {
-  if (!rules.preventConsecutiveWeekends || ![0, 6].includes(dayOfWeek(date))) return false;
+function dutyWeekendConflictDates(state, date, rules) {
+  if (!rules.preventConsecutiveWeekends || ![0, 6].includes(dayOfWeek(date))) return [];
   const saturday = dayOfWeek(date) === 6 ? date : addDays(date, -1);
+  const exceptions = state.duties.dayExceptions || {};
+  const dates = [];
+  for (let week = 1; week <= rules.weekendRestWeeks; week += 1) {
+    for (const offset of [0, 1]) {
+      const next = addDays(saturday, 7 * week + offset);
+      if (!exceptions[date]?.allowConsecutiveWeekend) dates.push(addDays(saturday, -7 * week + offset));
+      if (!exceptions[next]?.allowConsecutiveWeekend) dates.push(next);
+    }
+  }
+  return dates;
+}
+
+function dutyWeekendConflict(state, date, employeeId, rules, idsOnDate) {
   const idsOn = idsOnDate || ((day) => day < date
     ? state.duties.assignments[day]?.employeeIds || []
     : dutyFixedEmployeeIds(state.duties.assignments[day]));
-  const exception = state.duties.dayExceptions || {};
-  for (let week = 1; week <= rules.weekendRestWeeks; week += 1) {
-    for (const offset of [0, 1]) {
-      const previous = addDays(saturday, -7 * week + offset);
-      const next = addDays(saturday, 7 * week + offset);
-      if (!exception[date]?.allowConsecutiveWeekend && idsOn(previous).includes(employeeId)) return true;
-      if (!exception[next]?.allowConsecutiveWeekend && idsOn(next).includes(employeeId)) return true;
-    }
-  }
-  return false;
+  return dutyWeekendConflictDates(state, date, rules).some(day => idsOn(day).includes(employeeId));
 }
 
 function dutyAvailabilityWeights(state, dates, employeeIds) {
@@ -2281,29 +2285,14 @@ function exactDutyBlockPlan(
     }
 
     const weekendChecks = [];
-    if (rules.preventConsecutiveWeekends && (weekday === 6 || weekday === 0)) {
-      const saturday = weekday === 6 ? date : addDays(date, -1);
-      const exceptions = state.duties.dayExceptions || {};
-      for (let week = 1; week <= rules.weekendRestWeeks; week += 1) {
-        for (const offset of [0, 1]) {
-          const previous = addDays(saturday, -7 * week + offset);
-          if (!exception.allowConsecutiveWeekend) {
-            const pIdx = dateToIndex.has(previous) ? dateToIndex.get(previous) : -1;
-            const pOutside = pIdx < 0
-              ? (previous < dates[0] ? state.duties.assignments[previous]?.employeeIds || [] : dutyFixedEmployeeIds(state.duties.assignments[previous]))
-              : null;
-            if (pIdx >= 0 || pOutside.length) weekendChecks.push({ idx: pIdx, outside: pOutside });
-          }
-          const next = addDays(saturday, 7 * week + offset);
-          if (!exceptions[next]?.allowConsecutiveWeekend) {
-            const nIdx = dateToIndex.has(next) ? dateToIndex.get(next) : -1;
-            const nOutside = nIdx < 0
-              ? (next < dates[0] ? state.duties.assignments[next]?.employeeIds || [] : dutyFixedEmployeeIds(state.duties.assignments[next]))
-              : null;
-            if (nIdx >= 0 || nOutside.length) weekendChecks.push({ idx: nIdx, outside: nOutside });
-          }
-        }
-      }
+    for (const day of dutyWeekendConflictDates(state, date, rules)) {
+      // Only earlier dates have a selection. Future fixed shifts must be
+      // checked even when the request spans Sunday through Saturday.
+      const idx = day < date ? (dateToIndex.get(day) ?? -1) : -1;
+      const outside = idx >= 0 ? null : day < date
+        ? state.duties.assignments[day]?.employeeIds || []
+        : dutyFixedEmployeeIds(state.duties.assignments[day]);
+      if (idx >= 0 || outside.length) weekendChecks.push({ idx, outside });
     }
 
     return {
@@ -2708,6 +2697,166 @@ function writeGeneratedDutyAssignment(state, date, employeeIds, now, shortage = 
   return true;
 }
 
+// Reopen only choices made during this run. A day-by-day pass can consume the
+// only people eligible for a later weekend, even when a full roster exists.
+function repairDutyGaps(state, dates, original, shortages, rules, employeesById, changedDates, now) {
+  const assignments = state.duties.assignments;
+  const active = state.duties.participantIds.filter(id => employeesById.get(id)?.active);
+  const current = date => assignments[date]?.employeeIds || [];
+  const exceptions = state.duties.dayExceptions || {};
+  const limited = new Set();
+  // Bound total work on infeasible year-long schedules, not just per vacancy.
+  let remaining = 100000;
+
+  function tryWindow(windowDates, target, extra, limit, allowedMissing = 0) {
+    const selected = new Map(windowDates.map(date => [date, dutyFixedEmployeeIds(original.get(date))]));
+    const idsOn = date => selected.get(date) || current(date);
+    const days = [];
+    const totals = dutyCountsBetween(state, dates[0], dates.at(-1));
+    for (const date of windowDates) {
+      const fixed = selected.get(date);
+      if (original.get(date)?.singleApproved) continue;
+      const goal = target === null ? dutyRequiredCount(state, date)
+        : current(date).length + (date === target ? extra : 0);
+      const need = goal - fixed.length;
+      if (need <= 0) continue;
+      const candidates = active.filter(id => !fixed.includes(id)
+        && !dutyCandidateConflicts(state, date, id, rules, idsOn).length);
+      if (candidates.length + allowedMissing < need) return false;
+      // Keep the initial rotation whenever it still leads to a complete solution.
+      candidates.sort((a, b) => Number(current(date).includes(b)) - Number(current(date).includes(a))
+        || totals[a] - totals[b]);
+      const week = dutyWeekStart(date);
+      days.push({ date, need, candidates, week, fixed, conflicts: [] });
+    }
+
+    // Static restrictions and fixed neighbours were checked above. Precompute
+    // which movable days can never share a person, in either search order.
+    for (const day of days) {
+      const weekends = dutyWeekendConflictDates(state, day.date, rules);
+      for (const other of days) {
+        if (other.date >= day.date) continue;
+        const exception = exceptions[day.date] || {};
+        const gap = (Date.parse(day.date) - Date.parse(other.date)) / 86400000;
+        if ((gap === 1 && rules.preventConsecutiveDays && !exception.allowConsecutiveDay)
+          || (rules.minimumRestMode === 'require' && gap <= rules.minimumRestDays && !exception.allowRestGap)
+          || weekends.includes(other.date)) {
+          day.conflicts.push(other.date);
+          other.conflicts.push(day.date);
+        }
+      }
+      day.weekDates = Array.from({length: 7}, (_, i) => addDays(day.week, i));
+    }
+    let budget = Math.min(limit, remaining);
+    const decided = new Set();
+    function search(slack) {
+      if (--budget < 0) return false;
+      remaining--;
+      let next, choices;
+      let unavoidable = 0;
+      for (const day of days) {
+        if (decided.has(day)) continue;
+        const available = day.candidates.filter(id => {
+          if (day.conflicts.some(date => idsOn(date).includes(id))) return false;
+          if (!rules.maximumDutiesPerWeek || exceptions[day.date]?.allowWeeklyLimit) return true;
+          return day.weekDates.filter(date => idsOn(date).includes(id)).length < rules.maximumDutiesPerWeek;
+        });
+        if (available.length < day.need) {
+          unavoidable += rules.shortageBehavior === 'require_full_day' ? day.need : day.need - available.length;
+          if (unavoidable > slack) return false;
+        }
+        if (!next || available.length - day.need < choices.length - next.need) {
+          next = day;
+          choices = available;
+        }
+      }
+      if (!next) {
+        // Check the completed plan in both directions, including exceptions
+        // and assignments just outside the search window, before committing.
+        return days.every(day => selected.get(day.date).slice(day.fixed.length).every(id =>
+          !dutyCandidateConflicts(state, day.date, id, rules, idsOn).length));
+      }
+      const team = [...next.fixed];
+      function choose(start, left, omitted) {
+        if (!left) {
+          selected.set(next.date, [...team]);
+          if (search(slack - omitted)) return true;
+          selected.set(next.date, next.fixed);
+          return false;
+        }
+        for (let i = start; i <= choices.length - left && budget > 0; i++) {
+          team.push(choices[i]);
+          if (choose(i + 1, left - 1, omitted)) return true;
+          team.pop();
+        }
+        return false;
+      }
+      decided.add(next);
+      for (let omitted = Math.max(0, next.need - choices.length); omitted <= Math.min(slack, next.need); omitted++) {
+        if (rules.shortageBehavior === 'require_full_day' && omitted && omitted !== next.need) continue;
+        if (choose(0, next.need - omitted, omitted)) return true;
+      }
+      decided.delete(next);
+      return false;
+    }
+    if (!search(allowedMissing)) {
+      if (budget <= 0) {
+        if (target === null) shortages.forEach(item => limited.add(item.date));
+        else limited.add(target);
+      }
+      return false;
+    }
+    for (const { date } of days) {
+      const ids = selected.get(date);
+      if (ids.length === current(date).length && ids.every(id => current(date).includes(id))) continue;
+      const previous = original.get(date);
+      if (previous) assignments[date] = previous;
+      else delete assignments[date];
+      if (writeGeneratedDutyAssignment(state, date, ids, now, ids.length < dutyRequiredCount(state, date), true)) {
+        changedDates.add(date);
+      } else changedDates.delete(date);
+    }
+    return true;
+  }
+
+  for (const item of shortages) {
+    const index = dates.indexOf(item.date);
+    // Try nearby changes first. If necessary, reopen up to a month on
+    // either side, keeping all shifts beyond that interval fixed.
+    const minimum = rules.shortageBehavior === 'require_full_day' ? item.missing : 1;
+    let covered = 0;
+    for (let extra = item.missing; extra >= minimum && remaining > 0; extra--) {
+      let repaired = false;
+      for (const [radius, limit] of [[4, 500], [13, 5000], [31, 20000]]) {
+        const windowDates = dates.slice(Math.max(0, index - radius), index + radius + 1);
+        covered = windowDates.length;
+        if (tryWindow(windowDates, item.date, extra, limit)) {
+          item.missing -= extra;
+          repaired = true;
+          break;
+        }
+        if (remaining <= 0 || (covered === dates.length && !limited.has(item.date))) break;
+      }
+      if (repaired) break;
+    }
+    if (item.missing && (remaining <= 0 || covered < dates.length)) limited.add(item.date);
+  }
+  // If filling one vacancy requires moving another, optimize total coverage.
+  // Never accept a rearrangement that merely relocates a gap.
+  let missing = shortages.reduce((sum, item) => sum + item.missing, 0);
+  while (dates.length <= 31 && missing > 1 && remaining > 0
+    && tryWindow(dates, null, 0, 20000, missing - 1)) {
+    shortages.length = 0;
+    for (const date of dates) {
+      const gap = dutyRequiredCount(state, date) - current(date).length;
+      if (gap > 0 && !assignments[date]?.singleApproved) shortages.push({ date, missing: gap });
+    }
+    missing = shortages.reduce((sum, item) => sum + item.missing, 0);
+  }
+  return shortages.filter(item => item.missing && (remaining <= 0 || limited.has(item.date)))
+    .map(item => item.date);
+}
+
 function generateDutySchedule(state, { startDate, endDate, pinnedAssignments = [], regenerate = false, alternativeIndex = 0 }, now = new Date()) {
   assertDateKey(startDate);
   assertDateKey(endDate);
@@ -2851,6 +3000,7 @@ function generateDutySchedule(state, { startDate, endDate, pinnedAssignments = [
     };
   }
 
+  const original = new Map(availabilityDates.map(date => [date, state.duties.assignments[date]]));
   while (cursor <= endDate) {
     if (cursor.slice(0, 4) !== cycleYear) {
       cycleYear = cursor.slice(0, 4);
@@ -3012,6 +3162,15 @@ function generateDutySchedule(state, { startDate, endDate, pinnedAssignments = [
     moveDutyQueueToEnd(dutyQueue, addedIds);
     if (changed) { generated += 1; changedDates.add(cursor); }
     cursor = addDays(cursor, 1);
+  }
+
+  if (shortages.length) {
+    const limited = repairDutyGaps(state, availabilityDates, original, shortages, rules, employeesById, changedDates, now);
+    uncertainDates.splice(0, uncertainDates.length, ...limited);
+    for (let i = shortages.length - 1; i >= 0; i--) {
+      if (!shortages[i].missing) shortages.splice(i, 1);
+    }
+    generated = changedDates.size;
   }
 
   for (const date of new Set([...changedDates, ...pinnedAssignments.map((entry) => entry.date)])) {
