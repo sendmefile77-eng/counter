@@ -1,7 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
-const { Arch } = require('builder-util');
 const verify = require('../build/verify-win-package.cjs');
 function packageFixture(t, arch = 'x64') {
   const appOutDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lad-package-'));
