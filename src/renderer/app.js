@@ -2054,7 +2054,6 @@ window.addEventListener('drop', event => {
 });
 
 appRoot.addEventListener('click', async (event) => {
-  if (event.target.closest('[data-document-pick],[data-document-drop]')) { pickDocumentFiles(); return; }
   // Keep the native file picker in the originating user gesture.
   if (event.target.closest('[data-activity-pick]')) { pickActivityFiles(); return; }
   // File selection must start in the original user gesture, before async handlers.
