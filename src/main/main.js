@@ -71,6 +71,7 @@ const activityPreviews = new Map();
 const employeeProfiles = require('../shared/employee-profiles');
 const documentImport = require('../shared/document-import');
 const documentPreviews = new Map();
+function clearImportPreviews() { activityPreviews.clear(); documentPreviews.clear(); }
 const productivity = require('../shared/productivity');
 const runtimeOptions = require('./runtime-options');
 const os = require('node:os');
@@ -133,6 +134,7 @@ function applyWidgetShape(size) {
   }
 }
 function restoreWidgetPosition() {
+  if (!mainWindow || mainWindow.isDestroyed() || !store?.state) return false;
   const bounds=widgetWindow.savedBounds(store.state.settings,screen.getAllDisplays(),screen.getDisplayMatching(mainWindow.getBounds()));
   mainWindow.setBounds(bounds,false);
   return Boolean(store.state.settings.widgetPosition);
@@ -157,7 +159,7 @@ function configureWidget() {
     shortcutRegistered=shortcutEnabled&&globalShortcut.register(widgetShortcut,()=>void revealMode('widget'));
   }
   updateTrayMenu();
-  if(mainWindow && windowMode==='widget'){restoreWidgetPosition();applyWidgetShape(mainWindow.getBounds().width);}
+  if(mainWindow && !mainWindow.isDestroyed() && windowMode==='widget'){restoreWidgetPosition();applyWidgetShape(mainWindow.getBounds().width);}
 }
 function createTray() {
   try {
@@ -200,7 +202,7 @@ function setWindowBoundsAndWait(bounds) {
 }
 
 function saveWidgetBounds() {
-  if (!mainWindow || windowMode !== 'widget') return;
+  if (!mainWindow || mainWindow.isDestroyed() || !store?.state || windowMode !== 'widget') return;
   const bounds = mainWindow.getBounds();
   const size = clampWidgetSize(bounds.width), settings = store.state.settings;
   if (settings.widgetSize === size && settings.widgetPosition?.x === bounds.x && settings.widgetPosition?.y === bounds.y) return;
@@ -246,7 +248,8 @@ function createMainWindow() {
     if (windowMode !== 'widget') return;
     clearTimeout(positionSaveTimer);
     positionSaveTimer = setTimeout(() => {
-      const bounds=mainWindow?.getBounds();if(!bounds||windowMode!=='widget')return;
+      if(!mainWindow||mainWindow.isDestroyed()||!store?.state||windowMode!=='widget')return;
+      const bounds=mainWindow.getBounds();
       const fitted=widgetWindow.fit(bounds,screen.getDisplayMatching(bounds).workArea,store.state.settings.widgetSnap);
       if(fitted.x!==bounds.x||fitted.y!==bounds.y)mainWindow.setBounds(fitted,false);
       saveWidgetBounds();
@@ -329,10 +332,10 @@ function buildCsv(state) {
       `Жеребкування №${draw.number}`,draw.createdAt,person.name,draw.selectedIds.includes(person.id)?'Короткий сірник · обрано':'Довгий сірник · не обрано',draw.title,
       `${draw.description}${draw.rerollReason?`; Повторне: ${draw.rerollReason}`:''}; Автор: ${draw.createdBy}; Протокол: ${draw.id}`])),
     [],['Відлучення','Дата','Працівник','Час','Куди','Пояснення'],...(state.timeOffEntries||[]).map(entry=>['Відлучення',entry.date,state.employees.find(person=>person.id===entry.employeeId)?.name||entry.employeeId,`${entry.startTime}–${entry.endTime}`,entry.destination,entry.note]),
-    [],['Обмеження чергувань','Дата','Працівник','Тип','Пояснення'],...(state.dutySchedules||[]).flatMap(schedule=>[
-      ...Object.values(schedule.data.aDays).map(item=>({...item,label:'А'})),...Object.values(schedule.data.unavailable).map(item=>({...item,label:item.type})),
-      ...Object.values(schedule.data.planningBlocks||{}).map(item=>({...item,label:'Не планувати'}))].map(item=>[schedule.name,item.date,state.employees.find(person=>person.id===item.employeeId)?.name||item.employeeId,item.label,item.note])),
-    [],['Початкові підсумки','Рік','Працівник','Усього','Реалізовано'],...(state.dutySchedules||[]).flatMap(schedule=>Object.entries(schedule.data.baselines).map(([id,value])=>[schedule.name,schedule.data.baselineYear,state.employees.find(person=>person.id===id)?.name||id,value.total||0,value.realized||0])),
+    [],['Обмеження чергувань','Дата','Працівник','Тип','Пояснення'],...(state.dutySchedules||[]).flatMap(schedule=>{const data=schedule.id===state.activeDutyScheduleId?state.duties:schedule.data;return [
+      ...Object.values(data.aDays).map(item=>({...item,label:'А'})),...Object.values(data.unavailable).map(item=>({...item,label:item.type})),
+      ...Object.values(data.planningBlocks||{}).map(item=>({...item,label:'Не планувати'}))].map(item=>[schedule.name,item.date,state.employees.find(person=>person.id===item.employeeId)?.name||item.employeeId,item.label,item.note]);}),
+    [],['Початкові підсумки','Рік','Працівник','Усього','Реалізовано'],...(state.dutySchedules||[]).flatMap(schedule=>{const data=schedule.id===state.activeDutyScheduleId?state.duties:schedule.data;return Object.entries(data.baselines).map(([id,value])=>[schedule.name,data.baselineYear,state.employees.find(person=>person.id===id)?.name||id,value.total||0,value.realized||0]);}),
     [],['Завдання','Строк','Відповідальні','Статус','Пояснення'],...(state.tasks||[]).map(task=>[task.title,task.dueDate,task.assigneeIds.map(id=>state.employees.find(person=>person.id===id)?.name||id).join(', ')||'Керівник',planner.STATUS_LABELS[task.status],task.description])];
   return work.csv(report,'workers')+'\r\n'+rows.map(row=>row.map(csvEscape).join(';')).join('\r\n')+'\r\n';
 }
@@ -356,7 +359,7 @@ function setWindowMode(mode) {
   return windowTransition;
 }
 async function applyWindowMode(mode) {
-    if (!mainWindow) return false;
+    if (!mainWindow || mainWindow.isDestroyed()) return false;
     if (!['dialog', 'dashboard', 'fullscreen', 'widget'].includes(mode)) return false;
     const display = screen.getDisplayMatching(mainWindow.getBounds());
     if(windowMode==='widget')saveWidgetBounds();
@@ -490,11 +493,11 @@ function registerIpc() {
     practice.state=demo.state;
     try { practice.save(); } catch(error){fs.rmSync(directory,{recursive:true,force:true});throw error;}
     trainingSession={original:store,history:[...undoStack],directory,scenario:demo.scenario};
-    store=practice;undoStack.length=0;reminders?.disable('Навчальний режим: системні сповіщення вимкнені.');broadcast();return {entered:true};
+    store=practice;undoStack.length=0;clearImportPreviews();reminders?.disable('Навчальний режим: системні сповіщення вимкнені.');broadcast();return {entered:true};
   });
   ipcMain.handle('training:exit', () => {
     if(!trainingSession)return {exited:true};
-    const session=trainingSession;store=session.original;undoStack.splice(0,undoStack.length,...session.history);trainingSession=null;
+    const session=trainingSession;store=session.original;undoStack.splice(0,undoStack.length,...session.history);trainingSession=null;clearImportPreviews();
     try { fs.rmSync(session.directory,{recursive:true,force:true}); } catch(_error) { /* Returning to work data must not fail because a temporary file is still open. */ }
     if(store.state.settings.taskRemindersEnabled){const setup=setupWindowsNotifications({app,shell});if(setup.supported)reminders?.enable();else reminders?.disable(setup.error);}
     else reminders?.enable();
@@ -550,8 +553,8 @@ function registerIpc() {
   ipcMain.handle('management:export-week', async (_event, { anchor, format }) => {
     if (!['csv', 'pdf'].includes(format)) throw new Error('Невідомий формат звіту.');
     const report = weeklySummary(store.state, anchor);
-    const result = await dialog.showSaveDialog(mainWindow, { title: 'Зберегти тижневе зведення',
-      defaultPath: `LAD-week-${report.startDate}.${format}`, filters: [{ name: format === 'pdf' ? 'Документ PDF' : 'Таблиця CSV', extensions: [format] }] });
+    const result = await withNativeDialog(mainWindow, () => dialog.showSaveDialog(mainWindow, { title: 'Зберегти тижневе зведення',
+      defaultPath: `LAD-week-${report.startDate}.${format}`, filters: [{ name: format === 'pdf' ? 'Документ PDF' : 'Таблиця CSV', extensions: [format] }] }));
     if (result.canceled || !result.filePath) return { canceled: true };
     if (format === 'csv') fs.writeFileSync(result.filePath, buildWeeklyCsv(report), 'utf8');
     else {
@@ -613,10 +616,10 @@ function registerIpc() {
   ipcMain.handle('journal:apply-batch', (_event, payload) => mutate('journal:apply-batch', (state) => availability.applyBatch(state, payload)));
   ipcMain.handle('journal:export', async (_event, filter) => {
     const report = productivity.report(store.state, { ...filter, scope: 'all' });
-    const result = await dialog.showSaveDialog(mainWindow, {
+    const result = await withNativeDialog(mainWindow, () => dialog.showSaveDialog(mainWindow, {
       title: 'Експортувати облік об’єктів', defaultPath: `LAD-objects-${filter.startDate}-${filter.endDate}.csv`,
       filters: [{ name: 'Таблиця CSV', extensions: ['csv'] }],
-    });
+    }));
     if (result.canceled || !result.filePath) return { canceled: true };
     fs.writeFileSync(result.filePath, productivity.csv(report, 'days'), 'utf8');
     return { canceled: false, filePath: result.filePath };
@@ -638,21 +641,21 @@ function registerIpc() {
     if(!['workers','trend','days'].includes(view))throw new Error('Невідомий вигляд звіту роботи.');
     const report = productivity.report(store.state, filter);
     const csv = productivity.csv(report, view);
-    const result = await dialog.showSaveDialog(mainWindow, {
+    const result = await withNativeDialog(mainWindow, () => dialog.showSaveDialog(mainWindow, {
       title: 'Експортувати статистику', defaultPath: `counter-statistics-${view}-${report.startDate}-${report.endDate}.csv`,
       filters: [{ name: 'Таблиця CSV', extensions: ['csv'] }],
-    });
+    }));
     if (result.canceled || !result.filePath) return { canceled: true };
     fs.writeFileSync(result.filePath, csv, 'utf8');
     return { canceled: false, filePath: result.filePath };
   });
   ipcMain.handle('analytics:export', async (_event, filter) => {
     const analytics = calculateStatistics(store.state, filter);
-    const result = await dialog.showSaveDialog(mainWindow, {
+    const result = await withNativeDialog(mainWindow, () => dialog.showSaveDialog(mainWindow, {
       title: 'Експортувати звіт за вибраний період',
       defaultPath: `counter-report-${filter.startDate}-${filter.endDate}.csv`,
       filters: [{ name: 'Таблиця CSV', extensions: ['csv'] }],
-    });
+    }));
     if (result.canceled || !result.filePath) return { canceled: true };
     const header = ['Працівник', 'Робочі дні', 'Відпрацьовано', 'Фактичні запити',
       'Закрито запитами', 'Пропуски', 'Інші завдання', 'Особисті справи', 'Виконання %'];
@@ -755,13 +758,13 @@ function registerIpc() {
 
   ipcMain.handle('data:export', async (_event, { format }) => {
     const isJson = format === 'json';
-    const result = await dialog.showSaveDialog(mainWindow, {
+    const result = await withNativeDialog(mainWindow, () => dialog.showSaveDialog(mainWindow, {
       title: isJson ? 'Зберегти резервну копію' : 'Експортувати таблицю',
       defaultPath: isJson ? 'shchodennyi-oblik-backup.json' : 'shchodennyi-oblik.csv',
       filters: isJson
         ? [{ name: 'Резервна копія JSON', extensions: ['json'] }]
         : [{ name: 'Таблиця CSV', extensions: ['csv'] }],
-    });
+    }));
     if (result.canceled || !result.filePath) return { canceled: true };
     const content = isJson
       ? `${JSON.stringify(store.state, null, 2)}\n`
@@ -811,6 +814,7 @@ function registerIpc() {
       }
       const before = store.snapshot();
       store.replace(normalized);
+      clearImportPreviews();
       if (!owner.isDestroyed()) owner.setAlwaysOnTop(Boolean(store.state.settings.alwaysOnTop));
       reminders?.reconcile();
       undoStack.push({ action: 'data:import', before });
@@ -827,6 +831,7 @@ function registerIpc() {
   ipcMain.handle('data:restore-backup', (_event, { id }) => {
     const before = store.snapshot();
     store.restoreBackup(id);
+    clearImportPreviews();
     reminders?.reconcile();
     undoStack.push({ action: 'data:restore-backup', before });
     if (undoStack.length > 30) undoStack.shift();
@@ -836,6 +841,7 @@ function registerIpc() {
 
   ipcMain.handle('data:reset-all', () => {
     store.reset();
+    clearImportPreviews();
     reminders?.reconcile();
     undoStack.length = 0;
     broadcast();
@@ -854,7 +860,7 @@ function registerIpc() {
     broadcast();return clone(store.state.settings);
   });
   ipcMain.handle('window:resize-widget', (_event, { size, persist }) => {
-    if (!mainWindow || windowMode !== 'widget' || store.state.settings.widgetLocked) return null;
+    if (!mainWindow || mainWindow.isDestroyed() || windowMode !== 'widget' || store.state.settings.widgetLocked) return null;
     const nextSize=clampWidgetSize(size),bounds=mainWindow.getBounds(),area=screen.getDisplayMatching(bounds).workArea;
     const dimensions=widgetWindow.dimensions({...store.state.settings,widgetSize:nextSize},area);
     const next=widgetWindow.fit({x:bounds.x+(bounds.width-dimensions.width)/2,y:bounds.y+(bounds.height-dimensions.height)/2,...dimensions},area);
@@ -863,7 +869,7 @@ function registerIpc() {
     return next.width;
   });
   ipcMain.handle('window:hide', () => {
-    if(!mainWindow)return false;
+    if(!mainWindow || mainWindow.isDestroyed())return false;
     if(tray){saveWidgetBounds();mainWindow.hide();}else{mainWindow.setSkipTaskbar(false);mainWindow.minimize();}
     return true;
   });
@@ -872,11 +878,11 @@ function registerIpc() {
     const enabled = Boolean(value);
     store.state.settings.alwaysOnTop = enabled;
     store.save();
-    mainWindow?.setAlwaysOnTop(enabled);
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.setAlwaysOnTop(enabled);
     broadcast();
     return enabled;
   });
-  ipcMain.handle('window:minimize', () => { mainWindow?.setSkipTaskbar(false); mainWindow?.minimize(); });
+  ipcMain.handle('window:minimize', () => { if (!mainWindow || mainWindow.isDestroyed()) return; mainWindow.setSkipTaskbar(false); mainWindow.minimize(); });
   ipcMain.handle('window:close', () => app.quit());
 }
 
