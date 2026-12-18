@@ -180,19 +180,18 @@ test('light theme and motion off keep exact numbers and functional period tabs',
   assert.equal(r.w.document.querySelector('[data-activity-view="flags"]').getAttribute('aria-pressed'),'true');
 });
 
-test('document read and confirmed save publish success only after committed profile data', async t => {
-  const imp=require('../src/shared/document-import');let input,preview,readDone;
+test('pasted text and confirmed save publish success only after committed profile data', async t => {
+  const imp=require('../src/shared/document-import');let input,preview;
   const r=await setup(t,{
-    readDocuments:()=>new Promise(resolve=>{readDone=()=>resolve({blocks:[{name:'staff.txt',text:'ПІБ\tПосада\nОлена\tАналітик',ocr:false}],errors:[]});}),
     parseDocuments:async value=>imp.parseBlocks(r.state,value.blocks,value.source,value.shortRule),
     previewDocuments:async value=>{input=value;preview=imp.preview(r.state,value,require('./helpers/renderer.cjs').now);return {...preview,token:'verified'};},
     applyDocuments:async()=>imp.apply(r.state,input,preview.expectedToken,require('./helpers/renderer.cjs').now)
   });
   await r.page('employees');
-  const reading=r.evaluate("readDocumentSelection([{name:'staff.txt',size:5,arrayBuffer:async()=>new Uint8Array(5)}])");
-  await until(()=>readDone);
+  r.click('[data-document-paste]');await tick();
+  r.w.document.querySelector('#document-text-form [name="source"]').value='Тестовий список';
+  r.w.document.querySelector('#document-text-form textarea').value='ПІБ\tПосада\nОлена\tАналітик';
   assert.ok(r.w.document.querySelector('#modal-root [data-import-status="documents"] [aria-current="step"]'));
-  readDone();await reading;
   r.submit('#document-text-form');await until(()=>r.w.document.querySelector('#document-rows-form'));
   r.submit('#document-rows-form');await until(()=>r.w.document.querySelector('[data-document-apply]:not(:disabled)'));
   r.click('[data-document-apply]');await until(()=>!r.w.document.querySelector('[data-document-apply]'));
