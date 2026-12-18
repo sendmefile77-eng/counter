@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const vm = require('node:vm');
-const { EventEmitter } = require('node:events');
+const { EventEmitter, once } = require('node:events');
 const { createRequire } = require('node:module');
 const domain = require('../src/shared/domain');
 const tasks = require('../src/shared/tasks');
@@ -25,7 +25,7 @@ async function fixture(t, { secondBeforeReady = false, shortcutAvailable = true,
   Object.assign(app, { whenReady: () => Promise.resolve(), getPath: () => directory,
     getAppPath: () => directory, getVersion: () => '0.17.0', isPackaged: false, quit() {calls.push({type:'quit'});} });
   class Window extends EventEmitter {
-    constructor(options) { super(); this.bounds={x:0,y:0,width:options.width,height:options.height};this.visible=false;this.full=false; Window.instances.push(this); this.events=[]; this.topChanges=[]; this.onTop=true; this.minimized=false; this.sent=[];this.webContents = { send:(...args)=>this.sent.push(args), on() {} }; }
+    constructor(options) { super(); this.bounds={x:0,y:0,width:options.width,height:options.height};this.visible=false;this.full=false; Window.instances.push(this); this.events=[]; this.topChanges=[]; this.onTop=true; this.minimized=false; this.sent=[];this.webContents = { send:(...args)=>{this.sent.push(args);this.emit('ipc:'+args[0],...args.slice(1));}, on() {} }; }
     loadFile() {} setAlwaysOnTop(value) { this.onTop=value; this.topChanges.push(value); } isAlwaysOnTop() { return this.onTop; } isDestroyed() { return false; } center() { this.events.push('center'); }
     isMinimized() { return this.minimized; } restore() { this.minimized=false; this.events.push('restore'); }
     hide() {this.visible=false;} setBounds(bounds){this.bounds={...bounds};} setPosition(x,y){Object.assign(this.bounds,{x,y});} setShape(value){this.shape=value;} setResizable(){} setSkipTaskbar(){} setFullScreen(v){this.full=v;} isFullScreen(){return this.full;} minimize(){this.minimized=true;}
@@ -556,10 +556,16 @@ test('widget preferences control persistent shapes, native hit regions, locking 
 
 test('tray menu and global shortcut change native mode and notify the renderer; exit is distinct from hide',async t=>{
  const f=await fixture(t),window=f.windows[0];window.emit('ready-to-show');
- f.trays[0].menu.find(item=>item.label==='Відкрити ЛАД').click();await new Promise(resolve=>setTimeout(resolve,60));
- assert.equal(window.getBounds().width,1240);assert.deepEqual(Array.from(window.sent.at(-1)),['window:mode-changed','dashboard']);
- f.shortcuts.get('CommandOrControl+Shift+L')();await new Promise(resolve=>setTimeout(resolve,60));
- assert.equal(window.getBounds().width,380);assert.deepEqual(Array.from(window.sent.at(-1)),['window:mode-changed','widget']);
+ const dashboard = once(window, 'ipc:window:mode-changed', { signal: AbortSignal.timeout(3000) });
+ f.trays[0].menu.find(item=>item.label==='Відкрити ЛАД').click();
+ assert.deepEqual(await dashboard, ['dashboard']);
+ assert.equal(window.getBounds().width,1240);
+ assert.equal(window.visible,true);
+ const widget = once(window, 'ipc:window:mode-changed', { signal: AbortSignal.timeout(3000) });
+ f.shortcuts.get('CommandOrControl+Shift+L')();
+ assert.deepEqual(await widget, ['widget']);
+ assert.equal(window.getBounds().width,380);
+ assert.equal(window.visible,true);
  const lock=f.trays[0].menu.find(item=>item.type==='checkbox');lock.click({checked:true});assert.equal((await f.call('snapshot:get')).settings.widgetLocked,true);
  let prevented=false;window.emit('close',{preventDefault:()=>prevented=true});assert.equal(prevented,true);assert.equal(window.visible,false);assert.ok(!f.calls.some(call=>call.type==='quit'));
  await f.call('window:close');assert.equal(f.calls.at(-1).type,'quit');
@@ -647,5 +653,17 @@ test('Windows notification registration happens after the first window is shown'
   assert.equal(f.calls.filter(call=>call.type==='notification-setup').length,0);
   await new Promise(resolve=>setTimeout(resolve,10));
   assert.equal(f.calls.filter(call=>call.type==='notification-setup').length,1);
+  f.app.emit('before-quit');
+});
+
+test('closing during a native resize cancels the pending window transition', async t => {
+  const f = await fixture(t);
+  const window = f.windows[0];
+  const transition = f.call('window:set-mode', { mode: 'dashboard' });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(window.getBounds().width, 1240);
+  window.emit('closed');
+  assert.equal(await transition, false);
+  assert.equal(window.visible, false);
   f.app.emit('before-quit');
 });

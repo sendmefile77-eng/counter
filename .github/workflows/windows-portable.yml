@@ -26,12 +26,12 @@ jobs:
       - name: Run tests
         run: npm test
 
-      - name: Build portable application
+      - name: Build unpacked Windows application
         run: npm run dist:win
 
       - name: Check packaged Windows application
         shell: powershell
-        run: ./scripts/Test-Portable.ps1 -Executable dist/Counter.exe -Report dist/windows-checks.json
+        run: ./scripts/Test-Portable.ps1 -Executable "dist/win-unpacked/ЛАД.exe" -Report dist/windows-checks.json
 
       - name: Upload Windows check report
         if: always()
@@ -42,10 +42,11 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
-      - name: Upload artifact
+      - name: Upload ready-to-run folder as Counter.zip
         uses: actions/upload-artifact@v4
         with:
           name: Counter
-          path: dist/Counter.exe
+          path: dist/win-unpacked/
+          include-hidden-files: true
           retention-days: 7
           if-no-files-found: error

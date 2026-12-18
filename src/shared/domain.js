@@ -2272,9 +2272,9 @@ function exactDutyBlockPlan(
         if (rules.minimumRestMode === 'require') {
           const next = addDays(date, offset);
           if (!state.duties.dayExceptions?.[next]?.allowRestGap) {
-            const nIdx = dateToIndex.has(next) ? dateToIndex.get(next) : -1;
-            const nOutside = nIdx < 0 ? dutyFixedEmployeeIds(state.duties.assignments[next]) : null;
-            if (nIdx >= 0 || nOutside.length) restNext.push({ idx: nIdx, outside: nOutside });
+            // Future days have no beam selection yet, but pinned duties already count.
+            const fixed = dutyFixedEmployeeIds(state.duties.assignments[next]);
+            if (fixed.length) restNext.push(fixed);
           }
         }
       }
@@ -2405,9 +2405,7 @@ function exactDutyBlockPlan(
                 }
               }
               for (let r = 0; !blocked && r < meta.restNext.length; r += 1) {
-                const chk = meta.restNext[r];
-                const ids = chk.idx >= 0 ? (sel[chk.idx]?.employeeIds || []) : chk.outside;
-                if (ids.includes(id)) { blocked = true; break; }
+                if (meta.restNext[r].includes(id)) { blocked = true; break; }
               }
             }
             if (blocked) continue;

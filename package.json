@@ -9,7 +9,7 @@
   "scripts": {
     "start": "electron .",
     "test": "node --test",
-    "dist:win": "electron-builder --win portable",
+    "dist:win": "electron-builder --win --dir --x64",
     "dist:win:fast": "electron-builder --win zip"
   },
   "devDependencies": {
@@ -30,7 +30,7 @@
     ],
     "win": {
       "target": [
-        "portable"
+        "dir"
       ],
       "artifactName": "Counter.${ext}",
       "files": [

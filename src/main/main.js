@@ -173,18 +173,20 @@ function createTray() {
 async function revealMode(mode) {
   if(!mainWindow || mainWindow.isDestroyed())createMainWindow();
   if(mainWindow.isMinimized())mainWindow.restore();
-  await setWindowMode(mode);
+  const owner = mainWindow;
+  if (!await setWindowMode(mode) || mainWindow !== owner || owner.isDestroyed()) return;
   mainWindow.webContents.send('window:mode-changed',mode);
   mainWindow.show();mainWindow.focus();
 }
 
 function setWindowBoundsAndWait(bounds) {
   if (!mainWindow || mainWindow.isDestroyed()) return Promise.resolve(false);
-  mainWindow.setBounds(bounds, false);
+  const owner = mainWindow;
+  owner.setBounds(bounds, false);
   const deadline = Date.now() + 750;
   return new Promise((resolve) => {
     const check = () => {
-      if (!mainWindow || mainWindow.isDestroyed()) return resolve(false);
+      if (mainWindow !== owner || owner.isDestroyed()) return resolve(false);
       const current = mainWindow.getBounds();
       const ready = current.x === bounds.x
         && current.y === bounds.y
@@ -355,12 +357,14 @@ async function withNativeDialog(owner, showDialog) {
 }
 
 function setWindowMode(mode) {
-  windowTransition=windowTransition.catch(()=>null).then(()=>applyWindowMode(mode));
+  const owner = mainWindow;
+  windowTransition=windowTransition.catch(()=>null).then(()=>owner === mainWindow && applyWindowMode(mode));
   return windowTransition;
 }
 async function applyWindowMode(mode) {
     if (!mainWindow || mainWindow.isDestroyed()) return false;
     if (!['dialog', 'dashboard', 'fullscreen', 'widget'].includes(mode)) return false;
+    const owner = mainWindow;
     const display = screen.getDisplayMatching(mainWindow.getBounds());
     if(windowMode==='widget')saveWidgetBounds();
     if (mainWindow.isFullScreen() && mode !== 'fullscreen') mainWindow.setFullScreen(false);
@@ -374,7 +378,7 @@ async function applyWindowMode(mode) {
       const height = Math.min(800, display.workArea.height);
       const x = display.workArea.x + Math.floor((display.workArea.width - width) / 2);
       const y = display.workArea.y + Math.floor((display.workArea.height - height) / 2);
-      await setWindowBoundsAndWait({ x, y, width, height });
+      if (!await setWindowBoundsAndWait({ x, y, width, height }) || mainWindow !== owner || owner.isDestroyed()) return false;
     } else if (mode === 'dashboard' || mode === 'fullscreen') {
       windowMode = mode;
       if (process.platform === 'win32' && typeof mainWindow.setShape === 'function') mainWindow.setShape([]);
@@ -383,14 +387,14 @@ async function applyWindowMode(mode) {
       const height = Math.min(860, display.workArea.height);
       const x = display.workArea.x + Math.floor((display.workArea.width - width) / 2);
       const y = display.workArea.y + Math.floor((display.workArea.height - height) / 2);
-      await setWindowBoundsAndWait({ x, y, width, height });
+      if (!await setWindowBoundsAndWait({ x, y, width, height }) || mainWindow !== owner || owner.isDestroyed()) return false;
       if (mode === 'fullscreen') mainWindow.setFullScreen(true);
     } else {
       windowMode = 'widget';
       mainWindow.setSkipTaskbar(true);
       restoreWidgetPosition();
       const bounds=mainWindow.getBounds();
-      await setWindowBoundsAndWait(bounds);
+      if (!await setWindowBoundsAndWait(bounds) || mainWindow !== owner || owner.isDestroyed()) return false;
       applyWidgetShape(bounds.width);
     }
     mainWindow.show();

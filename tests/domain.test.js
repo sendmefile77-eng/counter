@@ -1823,3 +1823,29 @@ test('повторний розрахунок майбутнього графі�
     assert.deepEqual(state.duties.assignments[day.date]?.employeeIds || [], day.employeeIds);
   }
 });
+
+test('обов’язковий відпочинок враховує майбутнє закріплення всередині тижня', () => {
+  const { state, people, now } = flexibleDutyState(1);
+  updateDutyScheduleRules(state, state.activeDutyScheduleId, {
+    weekdayDutyCount: 1, minimumRestMode: 'require', minimumRestDays: 2,
+    preventConsecutiveDays: false,
+  }, now);
+  const preview = previewDutySchedule(state, {
+    startDate: '2026-08-24', endDate: '2026-08-26',
+    pinnedAssignments: [{ date: '2026-08-26', employeeIds: [people[0].id] }],
+  }, now);
+  assert.deepEqual(preview.assignments.map(day => day.employeeIds), [[], [], [people[0].id]]);
+});
+
+test('виняток для закріпленої зміни дозволяє скоротити відпочинок на межі тижнів', () => {
+  const { state, people, now } = flexibleDutyState(1);
+  updateDutyScheduleRules(state, state.activeDutyScheduleId, {
+    weekdayDutyCount: 1, weekendDutyCount: 1, minimumRestMode: 'require',
+    minimumRestDays: 2, preventConsecutiveDays: false, preventConsecutiveWeekends: false,
+  }, now);
+  const period = { startDate: '2026-08-30', endDate: '2026-08-31',
+    pinnedAssignments: [{ date: '2026-08-31', employeeIds: [people[0].id] }] };
+  assert.equal(previewDutySchedule(state, period, now).shortages.length, 1);
+  setDutyDayException(state, '2026-08-31', { allowRestGap: true }, now);
+  assert.equal(previewDutySchedule(state, period, now).shortages.length, 0);
+});
