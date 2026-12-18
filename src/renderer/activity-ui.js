@@ -203,7 +203,11 @@ document.addEventListener('change', async event => {
   if (event.target.matches('[data-activity-assign]')) {
     const select = event.target, sourceId = select.dataset.activityAssign, employeeId = select.value;
     select.disabled = true;
-    await run(() => window.counter.assignActivitySource(sourceId, employeeId), 'Прив’язку джерела збережено.');
+    try {
+      await run(() => window.counter.assignActivitySource(sourceId, employeeId), 'Прив’язку джерела збережено.');
+    } finally {
+      select.disabled = false;
+    }
   }
 });
 
