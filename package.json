@@ -34,10 +34,6 @@
       ],
       "artifactName": "Counter.${ext}",
       "files": [
-        "!node_modules/@napi-rs/canvas-linux-*/**/*",
-        "!node_modules/@napi-rs/canvas-darwin-*/**/*",
-        "!node_modules/@napi-rs/canvas-android-*/**/*",
-        "!node_modules/@napi-rs/canvas-freebsd-*/**/*",
         "!node_modules/**/*.map"
       ],
       "electronLanguages": [
@@ -47,8 +43,6 @@
       ]
     },
     "asarUnpack": [
-      "src/main/document-worker.js",
-      "src/main/document-reader.js",
       "node_modules/**/*"
     ],
     "extraFiles": [
@@ -60,13 +54,6 @@
     "afterPack": "./build/verify-win-package.cjs"
   },
   "dependencies": {
-    "@napi-rs/canvas": "1.0.11",
-    "@tesseract.js-data/eng": "1.0.0",
-    "@tesseract.js-data/rus": "1.0.0",
-    "@tesseract.js-data/ukr": "1.0.0",
-    "exceljs": "4.4.0",
-    "mammoth": "1.13.0",
-    "pdfjs-dist": "6.4.299",
-    "tesseract.js": "7.0.0"
+    "exceljs": "4.4.0"
   }
 }
