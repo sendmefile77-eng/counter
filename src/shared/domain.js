@@ -2127,8 +2127,14 @@ function dutyWeekendConflict(state, date, employeeId, rules, idsOnDate) {
   return false;
 }
 
-function dutyBalanceMetrics(counts, employeeIds) {
-  const values = employeeIds.map((employeeId) => counts[employeeId] || 0);
+function dutyAvailabilityWeights(state, dates, employeeIds) {
+  return Object.fromEntries(employeeIds.map(id => [id, Math.max(1,
+    dates.filter(date => dutyRequiredCount(state, date) > 0 && !dutyRestriction(state, id, date)).length)]));
+}
+
+function dutyBalanceMetrics(counts, employeeIds, availability = {}) {
+  const maxDays = Math.max(1, ...employeeIds.map(id => availability[id] || 1));
+  const values = employeeIds.map(id => (counts[id] || 0) * maxDays / (availability[id] || maxDays));
   if (values.length === 0) return { spread: 0, squares: 0 };
   return {
     spread: Math.max(...values) - Math.min(...values),
@@ -2201,6 +2207,7 @@ function exactDutyBlockPlan(
   pairCounts,
   compensationTargets,
   alternativeIndex = 0,
+  availability = dutyAvailabilityWeights(state, dates, balanceEmployeeIds),
 ) {
   const rules = normalizeDutyRules(state.duties.rules);
   const optionsByDate = dates.map((date) => dutyAssignmentOptions(
@@ -2311,7 +2318,7 @@ function exactDutyBlockPlan(
         const weekendReservePenalty = partial.weekendReservePenalty + addedWeekendReservePenalty;
         const repeatedPairPenalty = partial.repeatedPairPenalty + addedPairPenalty;
         const queueCost = partial.queueCost + addedQueueCost;
-        const balance = dutyBalanceMetrics(nextCounts, balanceEmployeeIds);
+        const balance = dutyBalanceMetrics(nextCounts, balanceEmployeeIds, availability);
         const compensationDeficit = rules.compensateNextWeek
           ? dutyCompensationDeficit(nextCounts, compensationTargets)
           : 0;
@@ -2341,7 +2348,8 @@ function exactDutyBlockPlan(
     beam = expanded.slice(0, beamWidth);
   });
 
-  const equivalent = beam.filter(item => compareDutyScores(item.score, beam[0].score) === 0);
+  // Allow different queue tie-breaks, while preserving all higher-priority criteria.
+  const equivalent = beam.filter(item => compareDutyScores(item.score.slice(0, -1), beam[0].score.slice(0, -1)) === 0);
   const index = Math.abs(Math.trunc(Number(alternativeIndex) || 0));
   const best = equivalent[index % equivalent.length];
   let searchLimited = false;
@@ -2429,9 +2437,9 @@ function exactDutyBlockPlan(
   };
 }
 
-function dutyDecisionBasis(state, dates, queue, counts, balanceIds, pairs, targets) {
+function dutyDecisionBasis(state, dates, queue, counts, balanceIds, pairs, targets, availability = dutyAvailabilityWeights(state, dates, balanceIds)) {
   return {
-    dates, queue: [...queue], counts: { ...counts }, balanceIds: [...balanceIds],
+    dates, queue: [...queue], counts: { ...counts }, balanceIds: [...balanceIds], availability,
     pairs: [...pairs], targets: [...targets],
     fixed: Object.fromEntries(dates.map((date) => [date, dutyFixedEmployeeIds(state.duties.assignments[date])])),
     approvedSingles: dates.filter((date) => state.duties.assignments[date]?.singleApproved),
@@ -2482,7 +2490,7 @@ function dutyDecisionMetrics(basis, plan) {
     }
     moveDutyQueueToEnd(queue, ids);
   }
-  const balance = dutyBalanceMetrics(counts, basis.balanceIds);
+  const balance = dutyBalanceMetrics(counts, basis.balanceIds, basis.availability);
   const metrics = { spread: balance.spread, squares: balance.squares, cooldownViolations,
     weekendReservePenalty, repeatedPairPenalty, queueCost,
     compensationDeficit: rules.compensateNextWeek ? dutyCompensationDeficit(counts, new Map(basis.targets)) : 0 };
@@ -2594,6 +2602,9 @@ function generateDutySchedule(state, { startDate, endDate, pinnedAssignments = [
     }
     return false;
   });
+  const availabilityDates = [];
+  for (let date = startDate; date <= endDate; date = addDays(date, 1)) availabilityDates.push(date);
+  const availability = dutyAvailabilityWeights(state, availabilityDates, balanceEmployeeIds);
   const compensationTargets = dutyCompensationTargets(
     state,
     startDate,
@@ -2611,7 +2622,7 @@ function generateDutySchedule(state, { startDate, endDate, pinnedAssignments = [
     for (let date = startDate; date <= endDate; date = addDays(date, 1)) {
       planningDates.push(date);
     }
-    const basis = dutyDecisionBasis(state, planningDates, dutyQueue, rangeCounts, balanceEmployeeIds, pairCounts, compensationTargets);
+    const basis = dutyDecisionBasis(state, planningDates, dutyQueue, rangeCounts, balanceEmployeeIds, pairCounts, compensationTargets, availability);
     const plan = exactDutyBlockPlan(
       state,
       planningDates,
@@ -2622,6 +2633,7 @@ function generateDutySchedule(state, { startDate, endDate, pinnedAssignments = [
       pairCounts,
       compensationTargets,
       alternativeIndex,
+      availability,
     );
     improveDutyPlan(state, basis, plan);
     shortages.push(...plan.shortages);
@@ -2688,6 +2700,7 @@ function generateDutySchedule(state, { startDate, endDate, pinnedAssignments = [
         pairCounts,
         compensationTargets,
         alternativeIndex,
+        availability,
       );
       shortages.push(...plan.shortages);
       uncertainDates.push(...plan.shortages.map((item) => item.date));
@@ -2783,7 +2796,7 @@ function generateDutySchedule(state, { startDate, endDate, pinnedAssignments = [
         const queueIndex = dutyQueue.indexOf(employeeId);
         queueCost += queueIndex < 0 ? dutyQueue.length : queueIndex;
       }
-      const balance = dutyBalanceMetrics(simulatedCounts, balanceEmployeeIds);
+      const balance = dutyBalanceMetrics(simulatedCounts, balanceEmployeeIds, availability);
       const compensationDeficit = rules.compensateNextWeek
         ? dutyCompensationDeficit(simulatedCounts, compensationTargets)
         : 0;
