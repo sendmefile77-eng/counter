@@ -78,9 +78,7 @@ async function run(reportPath) {
       if((await api.getSnapshot()).employees.find(person=>person.id===scenario.employeeId).profile.birthDate!=='1985-03-12')throw Error('Особову картку не збережено через preload.');
       await api.undo();await refresh();
       const employeeForImport=(await api.getSnapshot()).employees.find(person=>person.id===scenario.employeeId);
-      const documentRead=await api.readDocuments([{name:'staff.txt',bytes:new TextEncoder().encode(employeeForImport.name)}]);
-      if(documentRead.errors.length||documentRead.blocks.length!==1)throw Error('Фоновий читач у portable-збірці не працює.');
-      const documentRows=await api.parseDocuments({blocks:documentRead.blocks,source:'Самоперевірка імпорту'});
+      const documentRows=await api.parseDocuments({blocks:[{name:'staff.txt',text:employeeForImport.name}],source:'Самоперевірка імпорту'});
       documentRows[0].birthDate='12.03';
       const documentCheck=await api.previewDocuments({source:'Самоперевірка імпорту',rows:documentRows});
       if(!documentCheck.canApply)throw Error(documentCheck.errors.join('; '));
@@ -88,13 +86,9 @@ async function run(reportPath) {
       if((await api.getSnapshot()).employees.find(person=>person.id===scenario.employeeId).profile.birthDate!=='--03-12')throw Error('Перевірені дані не внесено.');
       await api.undo();await refresh();
       if(JSON.stringify((await api.getSnapshot()).documentImport)!==staffBefore)throw Error('Правила й історію імпорту не скасовано.');
-      await navigateToTab('employees');if(!document.querySelector('[data-document-drop]'))throw Error('Імпорт документів відсутній в UI.');
+      await navigateToTab('employees');if(!document.querySelector('[data-document-paste]'))throw Error('Імпорт документів відсутній в UI.');
       openEmployeeData(scenario.employeeId);if(!document.querySelector('#employee-data-form'))throw Error('Особова картка не відкрилася.');closeModal();
-      const ocrCanvas=document.createElement('canvas');ocrCanvas.width=900;ocrCanvas.height=150;const ocrContext=ocrCanvas.getContext('2d');ocrContext.fillStyle='white';ocrContext.fillRect(0,0,900,150);ocrContext.fillStyle='black';ocrContext.font='42px Arial';ocrContext.fillText('Employee Name 12.03.1985',20,80);
-      const ocrBlob=await new Promise(resolve=>ocrCanvas.toBlob(resolve,'image/png'));
-      const ocrRead=await api.readDocuments([{name:'ocr-self-test.png',bytes:new Uint8Array(await ocrBlob.arrayBuffer())}]);
-      if(ocrRead.errors.length||!ocrRead.blocks[0]?.ocr||!ocrRead.blocks[0].text.includes('12.03.1985'))throw Error('Локальний OCR у portable-збірці не прочитав дату.');
-      checks.push('employee-profile-document-import-rules-undo-render-and-packaged-offline-ocr');
+      checks.push('employee-profile-text-import-rules-undo-render');
       const activityBefore=JSON.stringify((await api.getSnapshot()).activity);
       const history='URL,Title,Visit Time,Visit Duration,Web Browser,Browser Profile,Record ID\\r\\nhttps://example.test/,Самоперевірка,04.09.2026 09:00:00,00:15:00,Chrome,PC-TEST Chrome history,1\\r\\nhttps://example.test/two,Самоперевірка,04.09.2026 14:00:00,,Firefox,PC-TEST Firefox history,2';
       const file={name:'activity-self-test.csv',bytes:new TextEncoder().encode(history)};
