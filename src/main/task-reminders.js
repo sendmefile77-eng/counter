@@ -62,6 +62,10 @@ function createReminderService({ Notification, store, broadcast, openTask, act, 
   }
   function reconcile() {
     for (const [id, notice] of live) {
+      if (id === 'test') {
+        if (!store.state.settings.taskRemindersEnabled) { notice.close(); live.delete(id); }
+        continue;
+      }
       const task = store.state.tasks.find(item => item.id === id);
       if (!task || !planner.active(task) || !store.state.settings.taskRemindersEnabled || notice.ladDeadline && `${task.dueDate}:${task.dueTime}` !== notice.ladDeadline) { notice.close(); live.delete(id); }
     }
@@ -69,8 +73,10 @@ function createReminderService({ Notification, store, broadcast, openTask, act, 
   function test() {
     if (!status.supported) throw new Error('Системні сповіщення недоступні. Нагадування можна переглядати в ЛАД.');
     status.lastError = '';
+    live.get('test')?.close();
     const notice = new Notification({ title: 'ЛАД · Перевірка нагадувань', body: 'Сповіщення працюють. Строки завдань також видно у «Потребує уваги».' });
     live.set('test', notice);
+    notice.on('close', () => { if (live.get('test') === notice) live.delete('test'); });
     notice.on('failed', () => { status.lastError = 'Windows не показала тестове сповіщення. Перевірте дозвіл для ЛАД у налаштуваннях Windows.'; broadcast(); });
     notice.show(); return { sent: true };
   }
